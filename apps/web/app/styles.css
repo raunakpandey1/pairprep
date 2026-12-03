@@ -212,13 +212,36 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
 .join-code.compact .secondary { min-height: 36px; padding: 6px 12px; }
 
 /* Landing and dashboard */
-.landing { max-width: 1120px; margin: 0 auto; padding: clamp(48px, 9vw, 110px) 24px 80px; display: grid; gap: 64px; }
-.hero { display: grid; gap: 22px; justify-items: start; max-width: 760px; }
-.hero h1 { font-size: clamp(40px, 6.4vw, 68px); line-height: 1.04; letter-spacing: -.045em; font-weight: 800; }
-.lead { font-size: 19px; color: var(--muted); max-width: 56ch; }
-.hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 18px 28px; }
-.hero-join { display: grid; gap: 6px; }
-.hero-join .join-code-row input { width: 150px; }
+.landing { max-width: 1200px; margin: 0 auto; padding: clamp(40px, 7vw, 88px) 24px 80px; display: grid; gap: 64px; }
+.hero { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); align-items: center; gap: clamp(24px, 4vw, 56px); }
+.hero-copy { display: grid; gap: 22px; justify-items: start; }
+.hero h1 { font-size: clamp(40px, 5.6vw, 66px); line-height: 1.04; letter-spacing: -.045em; font-weight: 800; }
+.lead { font-size: 19px; color: var(--muted); max-width: 52ch; }
+/* One row, one height: the button, the "or", and the code form share a center line. */
+.hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
+.hero-actions .large, .hero-actions .join-code input, .hero-actions .join-code .secondary { height: 48px; min-height: 48px; }
+.hero-actions .join-code { position: relative; }
+.hero-actions .join-code input { width: 190px; font-size: 15px; }
+.hero-actions .join-code input::placeholder { font-family: Inter, ui-sans-serif, system-ui, sans-serif; letter-spacing: 0; text-transform: none; }
+.hero-actions .join-code .error { position: absolute; top: calc(100% + 6px); left: 0; white-space: nowrap; }
+.hero-or { color: var(--muted); font-size: 14px; }
+.hero-visual { display: flex; justify-content: center; }
+.hero-art { width: 100%; max-width: 560px; height: auto; overflow: visible; }
+.hero-art .art-card { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
+.hero-art .art-laptop { fill: var(--surface); stroke: var(--border-strong); stroke-width: 2; }
+.hero-art .art-desk { fill: var(--surface-3); }
+.hero-art .art-shadow { fill: var(--text); opacity: .06; }
+.hero-art .art-line { fill: var(--border-strong); }
+.hero-art .art-bubble { fill: var(--surface); fill-opacity: .9; }
+.hero-art .art-ink { stroke: var(--ink); fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.hero-art .art-tag { fill: #fff; font: 700 11px var(--code-font); }
+.hero-art .art-chip { fill: var(--text); font: 650 15px Inter, ui-sans-serif, system-ui, sans-serif; }
+.hero-art .hero-sparkles path { stroke-width: 2.5; stroke-linecap: round; }
+/* Dark hair needs a faint rim to stand out on the dark backdrop. */
+:root[data-theme="dark"] .hero-art .art-hair { stroke: rgb(255 255 255 / 22%); stroke-width: 1.5; }
+.hero-float-a { animation: hero-float 6s ease-in-out infinite; }
+.hero-float-b { animation: hero-float 6s ease-in-out 1.5s infinite; }
+@keyframes hero-float { 50% { transform: translateY(-8px); } }
 .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
 .feature { padding: 22px; display: grid; gap: 8px; }
 .feature h2 { font-size: 16px; }
@@ -373,6 +396,23 @@ label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
 .replay-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
 .replay-note p { white-space: pre-wrap; overflow-wrap: anywhere; }
 
+@media (max-width: 1023px) {
+  .hero { grid-template-columns: minmax(0, 1fr); }
+  .hero-art { max-width: 440px; }
+}
+@media (max-width: 639px) {
+  .hero-visual { display: none; }
+}
+@media (max-width: 559px) {
+  .topbar { padding: 0 12px; gap: 8px; }
+  .topbar-right { gap: 4px; }
+  .topbar-right .ghost, .topbar-right .secondary { min-height: 34px; padding: 6px 10px; }
+  .brand-word { font-size: 18px; }
+  .hero-actions { flex-direction: column; align-items: stretch; width: 100%; }
+  .hero-actions .large, .hero-actions .join-code, .hero-actions .join-code input { width: 100%; }
+  .hero-or { text-align: center; }
+  .hero-actions .join-code .error { position: static; white-space: normal; }
+}
 @media (max-width: 900px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .shell[data-sidebar="open"] .sidebar { position: fixed; left: 0; top: var(--topbar); width: 280px; z-index: 25; box-shadow: var(--shadow-lg); }

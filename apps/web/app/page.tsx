@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import AppShell from '@/components/app-shell'
 import JoinCodeForm from '@/components/join-code'
 import Topbar from '@/components/topbar'
+import HeroIllustration from '@/components/hero-illustration'
 import { useAccount } from '@/lib/account'
 import { createRoom } from '@/lib/rooms'
 
@@ -65,20 +66,21 @@ export default function Home() {
     <Topbar />
     <main className="landing">
       <section className="hero">
-        <p className="eyebrow">Mock coding interviews</p>
-        <h1>Practice coding interviews <span className="gradient-text">together.</span></h1>
-        <p className="lead">Bring a partner, solve a problem in the same editor, and review the interview afterward. No setup, no downloads.</p>
-        {account === undefined && <p className="muted" role="status">Connecting to PairPrep…</p>}
-        {account === null && !pilotSignup && <div className="hero-actions">
-          <CreateRoomButton />
-          <div className="hero-join">
-            <span className="muted small">Have a code?</span>
-            <JoinCodeForm />
-          </div>
-        </div>}
-        {account === null && pilotSignup && <p className="muted">Sign in to host a room, or open the invitation your interviewer sent.</p>}
-        {account === null && !pilotSignup && <p className="muted small">Host or join as a guest. Create an account to keep reports in your history.</p>}
-        {error && <p className="error" role="alert">{error}</p>}
+        <div className="hero-copy">
+          <p className="eyebrow">Mock coding interviews</p>
+          <h1>Practice coding interviews <span className="gradient-text">together.</span></h1>
+          <p className="lead">Bring a partner, solve a problem in the same editor, and review the interview afterward. No setup, no downloads.</p>
+          {account === undefined && <p className="muted" role="status">Connecting to PairPrep…</p>}
+          {account === null && !pilotSignup && <div className="hero-actions">
+            <CreateRoomButton />
+            <span className="hero-or" aria-hidden="true">or</span>
+            <JoinCodeForm placeholder="Enter room code" />
+          </div>}
+          {account === null && pilotSignup && <p className="muted">Sign in to host a room, or open the invitation your interviewer sent.</p>}
+          {account === null && !pilotSignup && <p className="muted small">Host or join as a guest. Create an account to keep reports in your history.</p>}
+          {error && <p className="error" role="alert">{error}</p>}
+        </div>
+        <div className="hero-visual"><HeroIllustration /></div>
       </section>
       <section className="feature-grid" aria-label="What PairPrep does">
         {features.map(feature => <article className="card feature" key={feature.title}>
