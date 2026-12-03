@@ -18,11 +18,14 @@ export default function Home() {
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    api<{ account: Account | null; pilotSignup: boolean }>('/me').then(result => {
+    const controller = new AbortController()
+    api<{ account: Account | null; pilotSignup: boolean }>('/me', undefined, { waitForBackend: true, signal: controller.signal }).then(result => {
       setUser(result.account)
       setRestricted(result.pilotSignup)
     })
-      .catch(cause => setError(cause.message)).finally(() => setLoaded(true))
+      .catch(cause => { if (!controller.signal.aborted) setError(cause.message) })
+      .finally(() => { if (!controller.signal.aborted) setLoaded(true) })
+    return () => controller.abort()
   }, [])
 
   useEffect(() => {
@@ -65,6 +68,7 @@ export default function Home() {
       <section className="home-hero">
         <h1>{user ? 'Practice rooms' : <>Practice coding<br />interviews together.</>}</h1>
         <p>{user ? 'Create a room and share the link with your practice partner.' : 'Bring a partner, work through a problem in the same editor, and review the interview afterward.'}</p>
+        {!loaded && <p className="muted" role="status">Connecting to PairPrep…</p>}
         {loaded && !authMode && (!restricted || user) && <button className="primary" onClick={create} disabled={busy}>{busy ? 'Creating…' : 'Create practice room'}</button>}
         {loaded && !authMode && !user && !restricted && <p className="muted">Host or join as a guest. Create an account to keep sessions in your history.</p>}
       </section>

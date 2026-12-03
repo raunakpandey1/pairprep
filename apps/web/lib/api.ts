@@ -55,7 +55,9 @@ export type Report = {
   canRetry: boolean
 }
 
-export async function api<T>(path: string, input?: unknown): Promise<T> {
+type ApiOptions = { waitForBackend?: boolean; signal?: AbortSignal }
+
+export async function api<T>(path: string, input?: unknown, options: ApiOptions = {}): Promise<T> {
   const destination = new URL(path, 'http://pairprep.local')
   const headers = new Headers()
   const ticket = destination.searchParams.get('ticket')
@@ -64,17 +66,38 @@ export async function api<T>(path: string, input?: unknown): Promise<T> {
     headers.set('X-PairPrep-Room-Ticket', ticket)
   }
   if (input !== undefined) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`/api/pairprep${destination.pathname}${destination.search}`, {
+  const url = `/api/pairprep${destination.pathname}${destination.search}`
+  const request: RequestInit = {
     method: input === undefined ? 'GET' : 'POST',
     headers,
     body: input === undefined ? undefined : JSON.stringify(input),
     cache: 'no-store',
-  })
+    signal: options.signal,
+  }
+  const deadline = Date.now() + 75_000
+  let response = await fetch(url, request)
+  // Render may serve a loading page or return a gateway error until the API is ready.
+  // Retry only reads so a delayed response never repeats a form submission.
+  if (options.waitForBackend && request.method === 'GET') {
+    while (Date.now() < deadline && backendUnavailable(response)) {
+      await response.body?.cancel()
+      await new Promise(resolve => setTimeout(resolve, 2_000))
+      response = await fetch(url, request)
+    }
+  }
+  if (response.ok && backendUnavailable(response)) {
+    throw new Error('PairPrep could not reach the server. Try again shortly.')
+  }
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}))
     throw new Error(problem.error ?? 'PairPrep could not reach the server.')
   }
   return response.status === 204 ? undefined as T : response.json()
+}
+
+function backendUnavailable(response: Response) {
+  return [502, 503, 504].includes(response.status)
+    || (response.ok && response.headers.get('content-type')?.includes('text/html') === true)
 }
 
 export function remember(id: string, access: Access) {
