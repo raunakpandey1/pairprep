@@ -6,6 +6,9 @@ import * as awarenessProtocol from 'y-protocols/awareness'
 import * as syncProtocol from 'y-protocols/sync'
 import type { Access, RoomState } from './api'
 
+/** How long after the last keystroke a participant still counts as typing. */
+const TYPING_IDLE_MS = 3000
+
 export type ConnectionStatus = 'Connecting' | 'Reconnecting' | 'Waiting' | 'Saving' | 'Saved' | 'Live' | 'Closed'
 export type Collaboration = { doc: Y.Doc; awareness: awarenessProtocol.Awareness }
 
@@ -35,6 +38,7 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
   let acknowledged = 0
   let editorCanWrite = false
   const remote = {}
+  let typingTimer: ReturnType<typeof setTimeout> | undefined
   const sendPresence = setInterval(broadcastPresence, 5_000)
 
   const socketTickets = process.env.NEXT_PUBLIC_PAIRPREP_SOCKET_TICKETS === '1'
@@ -47,6 +51,7 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
     const awareness = new awarenessProtocol.Awareness(doc)
     doc.on('update', (update, origin) => {
       if (origin === remote || !editorCanWrite) return
+      markTyping(awareness)
       if (isOpen() && synced) writeSync(syncProtocol.writeUpdate, update)
     })
     awareness.on('update', ({ added, updated }: { added: number[]; updated: number[] }, origin: unknown) => {
@@ -58,6 +63,20 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
   /** The document that protocol messages read from and write to. */
   function active(): Collaboration {
     return pending ?? collaboration
+  }
+
+  /**
+   * Tell peers this participant is typing, and stop saying so after a pause.
+   * The candidate's editor shows the interviewer's cursor only while this is
+   * set. Awareness changes are broadcast only on the false/true transitions.
+   */
+  function markTyping(awareness: awarenessProtocol.Awareness) {
+    if (!awareness.getLocalState()) return
+    if (awareness.getLocalState()?.typing !== true) awareness.setLocalStateField('typing', true)
+    clearTimeout(typingTimer)
+    typingTimer = setTimeout(() => {
+      if (awareness.getLocalState()) awareness.setLocalStateField('typing', false)
+    }, TYPING_IDLE_MS)
   }
 
   function publishStatus() {
@@ -116,6 +135,7 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
     const previous = collaboration
     collaboration = pending
     pending = undefined
+    clearTimeout(typingTimer)
     change.onDocument(collaboration)
     // Let the editor rebind before the old document goes away.
     setTimeout(() => previous.doc.destroy(), 1000)
@@ -195,7 +215,7 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
           synced = true
           connectedOnce = true
           const name = access.role === 'interviewer' ? 'Interviewer' : room?.guestName ?? 'Candidate'
-          collaboration.awareness.setLocalStateField('user', { name })
+          collaboration.awareness.setLocalStateField('user', { name, role: access.role })
         }
         if (encoding.length(reply) > 1 && editorCanWrite) {
           uploaded++
@@ -222,6 +242,7 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
     disposed = true
     clearInterval(sendPresence)
     clearTimeout(retry)
+    clearTimeout(typingTimer)
     socket?.close()
     pending?.doc.destroy()
     collaboration.doc.destroy()

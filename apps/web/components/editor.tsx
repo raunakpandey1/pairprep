@@ -10,6 +10,8 @@ import { useTheme } from '@/lib/theme'
 loader.config({ paths: { vs: '/monaco/vs' } })
 
 type Mounted = { editor: editor.IStandaloneCodeEditor; monaco: Monaco }
+/** A remote participant: client ID, display name, and whether to hide their cursor. */
+type Peer = { id: number; name: string; hidden: boolean }
 
 function defineThemes(monaco: Monaco) {
   monaco.editor.defineTheme('pairprep-dark', {
@@ -48,7 +50,7 @@ export default function SharedEditor({ collaboration, readOnly }: {
 }) {
   const { theme } = useTheme()
   const [mounted, setMounted] = useState<Mounted>()
-  const [peers, setPeers] = useState<[number, string][]>([])
+  const [peers, setPeers] = useState<Peer[]>([])
   const viewState = useRef<editor.ICodeEditorViewState | null>(null)
 
   const onMount: OnMount = (editor, monaco) => {
@@ -83,7 +85,14 @@ export default function SharedEditor({ collaboration, readOnly }: {
     function readPresence() {
       setPeers([...collaboration.awareness.getStates()]
         .filter(([id, state]) => id !== collaboration.doc.clientID && state.user?.name)
-        .map(([id, state]) => [id, String(state.user.name).slice(0, 40)]))
+        .map(([id, state]) => ({
+          id,
+          name: String(state.user.name).slice(0, 40),
+          // An interviewer's cursor only matters while they are writing; a
+          // click while reading should not leave a label on the candidate's
+          // screen. The candidate's cursor is always shown.
+          hidden: state.user.role === 'interviewer' && state.typing !== true,
+        })))
     }
     collaboration.awareness.on('change', readPresence)
     readPresence()
@@ -92,12 +101,13 @@ export default function SharedEditor({ collaboration, readOnly }: {
 
   return <div className="editor-body">
     <div className="presence" aria-label="Remote participants">
-      {peers.map(([id, name]) => <span key={id}><i />{name}</span>)}
+      {peers.map(peer => <span key={peer.id}><i />{peer.name}</span>)}
     </div>
     {/* Cursor labels. Names are JSON-escaped and stripped of markup characters. */}
-    <style>{peers.map(([id, name]) =>
+    <style>{peers.map(({ id, name, hidden }) => [
       `.yRemoteSelectionHead-${id}::after { content: ${JSON.stringify(name.replace(/[<>\n\r\\]/g, ''))}; }`,
-    ).join('\n')}</style>
+      hidden ? `.yRemoteSelectionHead-${id}, .yRemoteSelection-${id} { opacity: 0; visibility: hidden; transition: opacity .25s, visibility 0s .25s; }` : '',
+    ].join('\n')).join('\n')}</style>
     <Editor height="100%" onMount={onMount} theme={theme === 'dark' ? 'pairprep-dark' : 'pairprep-light'} options={{
       readOnly,
       ariaLabel: 'Shared code editor',
