@@ -27,3 +27,21 @@ test('home and invite pages wait for a sleeping backend', async ({ page }) => {
   await expect(page.getByText('Opening room…')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Join practice room' })).toBeVisible()
 })
+
+test('home page actions share one line and the illustration fills the hero', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const page = await context.newPage()
+  await page.goto('/')
+  const controls = [
+    page.getByRole('button', { name: 'Create interview room' }),
+    page.getByLabel('Room code'),
+    page.getByRole('button', { name: 'Join', exact: true }),
+  ]
+  await controls[0].waitFor()
+  const boxes = await Promise.all(controls.map(async control => (await control.boundingBox())!))
+  const centers = boxes.map(box => box.y + box.height / 2)
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1)
+  expect(new Set(boxes.map(box => Math.round(box.height))).size).toBe(1)
+  await expect(page.getByRole('img', { name: 'Two people practicing a coding interview together' })).toBeVisible()
+  await context.close()
+})
