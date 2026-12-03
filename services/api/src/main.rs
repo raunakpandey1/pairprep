@@ -1,15 +1,19 @@
-mod execution;
+mod accounts;
 mod interview;
+mod limits;
 mod pilot;
+mod profile;
 mod replay;
+mod security;
+mod sessions;
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     extract::{
-        Path, Query, State,
+        DefaultBodyLimit, Path, Query, State,
         ws::{Message as Frame, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, Uri, header},
@@ -20,6 +24,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::sync::{Mutex, RwLock, broadcast};
+use tower_http::{catch_panic::CatchPanicLayer, timeout::TimeoutLayer};
 use yrs::{
     Doc, ReadTxn, StateVector, Text, Transact, Update,
     sync::{Message, SyncMessage},
@@ -27,6 +32,10 @@ use yrs::{
 };
 
 const MAX_FRAME: usize = 64 * 1024;
+/// The largest JSON body any route accepts (feedback and questions are the
+/// biggest, at a few KiB).
+const MAX_BODY: usize = 64 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone)]
 struct App {
@@ -34,8 +43,9 @@ struct App {
     db: PgPool,
     secret: Option<String>,
     grace: i64,
-    runner: Option<Arc<execution::Runner>>,
     pilot: Option<Arc<pilot::Pilot>>,
+    limits: Arc<limits::Limits>,
+    proxy_secret: Option<String>,
 }
 
 struct Room {
@@ -138,6 +148,19 @@ async fn main() -> Result<()> {
         secret.as_ref().is_none_or(|secret| secret.len() >= 32),
         "use a fixture secret of at least 32 characters"
     );
+    let proxy_secret = security::proxy_secret_from_env(pilot.is_some())?;
+    // Local browser suites create many accounts from one address. A scale
+    // above 1 multiplies every limit and is refused in hosted mode.
+    let limit_scale = std::env::var("PAIRPREP_RATE_LIMIT_SCALE")
+        .ok()
+        .map(|value| value.parse::<u32>())
+        .transpose()
+        .context("PAIRPREP_RATE_LIMIT_SCALE must be a whole number")?
+        .unwrap_or(1);
+    ensure!(
+        pilot.is_none() || limit_scale == 1,
+        "hosted mode cannot raise rate limits"
+    );
     let grace = std::env::var("PAIRPREP_DEV_GRACE_SECONDS")
         .ok()
         .map(|value| value.parse::<i64>())
@@ -165,45 +188,53 @@ async fn main() -> Result<()> {
             );
         }
     }
-    sqlx::query("UPDATE code_runs SET status='interrupted' WHERE status='running'")
-        .execute(&db)
-        .await?;
-    let runner = execution::Runner::from_env()?.map(Arc::new);
     let app = App {
         rooms: Arc::new(RwLock::new(rooms)),
         db,
         secret,
         grace,
-        runner,
         pilot,
+        limits: Arc::new(limits::Limits::new(limit_scale)),
+        proxy_secret,
     };
     interview::purge(&app).await?;
     let purge_app = app.clone();
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        let mut ticks: u64 = 0;
         loop {
             interval.tick().await;
+            ticks += 1;
             if let Err(error) = interview::purge(&purge_app).await {
                 eprintln!("Guest report cleanup failed: {error:#}");
+            }
+            if ticks.is_multiple_of(60) {
+                purge_app.limits.retain_recent();
+            }
+            if ticks % 600 == 1
+                && let Err(error) = sessions::cleanup(&purge_app.db).await
+            {
+                eprintln!("Session cleanup failed: {error}");
             }
         }
     });
     let router = Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
-        .route("/signup", post(interview::signup))
-        .route("/login", post(interview::login))
-        .route("/logout", post(interview::logout))
-        .route("/me", get(interview::me))
+        .route("/signup", post(accounts::signup))
+        .route("/login", post(accounts::login))
+        .route("/logout", post(accounts::logout))
+        .route("/me", get(accounts::me))
+        .route("/profile", get(profile::profile))
+        .route("/password", post(profile::change_password))
+        .route("/sessions", get(profile::list_sessions))
+        .route("/sessions/revoke", post(profile::revoke_sessions))
+        .route("/join-codes/{code}", get(interview::lookup_code))
         .route("/rooms", post(interview::create).get(interview::list))
         .route("/rooms/{room_id}/join", post(interview::join))
         .route("/rooms/{room_id}/access", get(interview::access))
         .route("/rooms/{room_id}/control", post(interview::control))
         .route("/rooms/{room_id}/report", get(interview::report))
         .route("/rooms/{room_id}/claim", post(interview::claim))
-        .route(
-            "/rooms/{room_id}/runs",
-            get(execution::list).post(execution::submit),
-        )
         .route("/rooms/{room_id}/replay", get(replay::manifest))
         .route("/rooms/{room_id}/replay/updates", get(replay::updates))
         .route("/rooms/{room_id}/replay/feedback", post(replay::publish))
@@ -214,10 +245,33 @@ async fn main() -> Result<()> {
             app.clone(),
             pilot::middleware,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            security::middleware,
+        ))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        // The timeout bounds producing a response. An upgraded WebSocket runs
+        // after its response, so live rooms are unaffected.
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
+        .layer(CatchPanicLayer::custom(|_| {
+            eprintln!("A request handler panicked.");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(json!({ "error": "Something went wrong. Try again." })),
+            )
+                .into_response()
+        }))
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("PairPrep API listening on {}", listener.local_addr()?);
-    axum::serve(listener, router).await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -230,10 +284,8 @@ async fn seed_snapshot(
         let doc = Doc::new();
         doc.get_or_insert_text("code:plain")
             .insert(&mut doc.transact_mut(), 0, "Phase 0\n");
-        let snapshot = doc
-            .transact()
-            .encode_state_as_update_v1(&StateVector::default());
-        snapshot
+        doc.transact()
+            .encode_state_as_update_v1(&StateVector::default())
     } else {
         interview::starter_snapshot()
     };
@@ -359,11 +411,18 @@ async fn serve(
         socket.send(frame).await?;
     }
     let mut presence = None;
+    // Room messages are small and bursty; a client far beyond normal typing
+    // speed is disconnected and reconnects with a fresh budget.
+    let mut budget = limits::Budget::new(400, 60);
 
     loop {
         tokio::select! {
             incoming = socket.recv() => {
                 let Some(incoming) = incoming else { break; };
+                if !budget.take() {
+                    socket.send(Frame::Close(None)).await.ok();
+                    break;
+                }
                 match incoming? {
                     Frame::Binary(data) => match Message::decode_v1(&data)? {
                         Message::Sync(SyncMessage::SyncStep1(vector)) => {
@@ -394,13 +453,15 @@ async fn serve(
                                 socket.send(status(json!({ "type": "resync", "reason": "read_only" }))).await?;
                             }
                         }
-                        Message::Awareness(update) if started_sync && participant.can_view(&*room.state.lock().await) => {
-                            if update.clients.len() == 1 {
-                                let id = *update.clients.keys().next().expect("one presence entry");
-                                if presence.is_none_or(|known| known == id) {
-                                    presence = Some(id);
-                                    room.relay(connection, binary(Message::Awareness(update)));
-                                }
+                        Message::Awareness(update)
+                            if started_sync
+                                && update.clients.len() == 1
+                                && participant.can_view(&*room.state.lock().await) =>
+                        {
+                            let id = *update.clients.keys().next().expect("one presence entry");
+                            if presence.is_none_or(|known| known == id) {
+                                presence = Some(id);
+                                room.relay(connection, binary(Message::Awareness(update)));
                             }
                         }
                         _ => {}

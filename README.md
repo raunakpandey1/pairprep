@@ -1,6 +1,6 @@
 # PairPrep
 
-PairPrep is an open-source platform for mock coding interviews. Create a room, share the link, and collaborate in a live editor for Python, C++, Java, or plain text. Guests can host or join without an account. Both participants can review the finished interview, and an account lets each person keep sessions in their history. [MIT license](LICENSE)
+PairPrep is an open-source platform for mock coding interviews. Create a room, share its 6-character code or link, and work through a problem together in a shared plain-text editor. Pick a problem from the built-in bank, with full statements, examples, and constraints, or write your own. Guests can host or join without an account. Both participants can review the finished interview, and an account keeps sessions in your history. [MIT license](LICENSE)
 
 [Try PairPrep online](https://pairprepmock.vercel.app/)
 
@@ -37,7 +37,7 @@ cd pairprep
    npm --prefix apps/web run dev
    ```
 
-Open [PairPrep on localhost](http://127.0.0.1:3000), create a practice room, and open its invite in a second browser profile. To run candidate code locally, see the [runner setup](services/runner/README.md#local-tests-on-macos).
+Open [PairPrep on localhost](http://127.0.0.1:3000), create an interview room, and join it from a second browser profile with the room code or link.
 
 ## Contribute
 
@@ -46,6 +46,8 @@ Open [PairPrep on localhost](http://127.0.0.1:3000), create a practice room, and
 
    ```sh
    cargo test --locked --manifest-path services/api/Cargo.toml
+   cargo clippy --locked --manifest-path services/api/Cargo.toml --all-targets -- -D warnings
+   npm --prefix apps/web run typecheck
    npm --prefix apps/web run build
    ```
 

@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::Next,
@@ -19,6 +19,7 @@ use tokio::sync::{Mutex, Semaphore};
 use crate::{
     App, Participant, Ticket,
     interview::{ApiError, forbidden, room, token},
+    security::ClientIp,
 };
 
 const SOCKET_TTL: Duration = Duration::from_secs(30);
@@ -117,7 +118,7 @@ impl Pilot {
 
     pub fn auth_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
         self.auth_slots.clone().try_acquire_owned().map_err(|_| {
-            ApiError(
+            ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Sign-in is busy. Try again shortly.",
             )
@@ -147,7 +148,7 @@ async fn admit(
         events.pop_front();
     }
     if events.len() >= limit {
-        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, message));
+        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, message));
     }
     events.push_back(now);
     Ok(())
@@ -157,14 +158,13 @@ pub async fn middleware(State(app): State<App>, mut request: Request, next: Next
     let mut query = request.uri().query().unwrap_or_default().to_string();
     let has_query_ticket =
         url::form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "ticket");
-    if let Some(pilot) = &app.pilot {
-        if has_query_ticket
+    if let Some(pilot) = &app.pilot
+        && (has_query_ticket
             || (request.method() != Method::GET
                 && request.method() != Method::HEAD
-                && !pilot.has_origin(request.headers()))
-        {
-            return StatusCode::FORBIDDEN.into_response();
-        }
+                && !pilot.has_origin(request.headers())))
+    {
+        return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(value) = request.headers_mut().remove("x-pairprep-room-ticket") {
         let Ok(ticket) = value.to_str() else {
@@ -197,10 +197,12 @@ pub async fn middleware(State(app): State<App>, mut request: Request, next: Next
 
 pub async fn issue(
     State(app): State<App>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
     Path(id): Path<String>,
     Query(query): Query<Ticket>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pilot = app.pilot.as_ref().ok_or_else(forbidden)?;
+    app.limits.socket.check(&ip)?;
     let found = room(&app, &id).await?;
     let state = found.state.lock().await;
     let data = state.interview.as_ref().ok_or_else(forbidden)?;
@@ -214,7 +216,7 @@ pub async fn issue(
     let now = Instant::now();
     tickets.retain(|_, ticket| ticket.expires > now);
     if tickets.len() >= MAX_PENDING_TICKETS {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many connections. Try again shortly.",
         ));

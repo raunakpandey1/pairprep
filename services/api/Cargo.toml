@@ -14,8 +14,9 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync",
 yrs = { version = "=0.28.2", features = ["sync"] }
 argon2 = "0.5"
 uuid = { version = "1", features = ["v4"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 sha2 = "0.10"
 base64 = "0.22"
 subtle = "2.6"
 url = "2"
+governor = { version = "0.10", default-features = false, features = ["std", "dashmap", "quanta"] }
+tower-http = { version = "0.6", features = ["timeout", "catch-panic"] }

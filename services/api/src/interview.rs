@@ -1,11 +1,8 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use argon2::{
-    Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
-    password_hash::{SaltString, rand_core::OsRng},
-};
+use argon2::password_hash::rand_core::{OsRng, RngCore};
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -16,7 +13,9 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 use yrs::{GetString, ReadTxn, StateVector, Text, Transact, Update};
 
-use crate::{App, Participant, Room, Ticket, binary, load_doc, seed_snapshot, status};
+use crate::{
+    App, Participant, Room, Ticket, binary, load_doc, security::ClientIp, seed_snapshot, status,
+};
 use yrs::{
     sync::{Message, SyncMessage},
     updates::decoder::Decode,
@@ -24,7 +23,12 @@ use yrs::{
 
 pub const GRACE_SECONDS: i64 = 24 * 60 * 60;
 const UNSAVED_ROOM_SECONDS: i64 = 24 * 60 * 60;
+/// Draft names a room may contain. New rooms use only `plain`; the others are
+/// kept so earlier interviews still open in reports and replays.
 pub const LANGUAGES: [&str; 4] = ["plain", "cpp", "java", "python"];
+/// Join-code characters: no 0/O, 1/I/L, so codes read aloud unambiguously.
+const CODE_ALPHABET: &[u8; 31] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const CODE_LENGTH: usize = 6;
 type ApiResult<T> = Result<T, ApiError>;
 
 pub fn now() -> i64 {
@@ -34,18 +38,50 @@ pub fn now() -> i64 {
         .as_secs() as i64
 }
 
-pub struct ApiError(pub(crate) StatusCode, pub(crate) &'static str);
+/// An error returned to the browser. Messages are fixed strings so internal
+/// details never reach a response.
+pub struct ApiError {
+    status: StatusCode,
+    message: &'static str,
+    retry_after: Option<Duration>,
+}
+
+impl ApiError {
+    pub(crate) const fn new(status: StatusCode, message: &'static str) -> Self {
+        Self {
+            status,
+            message,
+            retry_after: None,
+        }
+    }
+
+    /// A 429 response that tells the client when to try again.
+    pub(crate) fn limited(wait: Duration, message: &'static str) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message,
+            retry_after: Some(wait),
+        }
+    }
+}
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({ "error": self.1 }))).into_response()
+        let mut response = (self.status, Json(json!({ "error": self.message }))).into_response();
+        if let Some(wait) = self.retry_after {
+            let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds.max(1)));
+        }
+        response
     }
 }
 
 impl From<sqlx::Error> for ApiError {
     fn from(error: sqlx::Error) -> Self {
         eprintln!("Interview storage error: {error}");
-        Self(
+        Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "The room could not be saved.",
         )
@@ -53,14 +89,14 @@ impl From<sqlx::Error> for ApiError {
 }
 
 pub(crate) fn forbidden() -> ApiError {
-    ApiError(
+    ApiError::new(
         StatusCode::FORBIDDEN,
         "You do not have access to this room.",
     )
 }
 
 pub(crate) fn bad(message: &'static str) -> ApiError {
-    ApiError(StatusCode::BAD_REQUEST, message)
+    ApiError::new(StatusCode::BAD_REQUEST, message)
 }
 
 pub(crate) fn token() -> String {
@@ -89,6 +125,8 @@ pub struct Interview {
     pub(crate) purged: bool,
     pub(crate) opened_ms: i64,
     pub(crate) retry_of: Option<String>,
+    join_code: Option<String>,
+    problem_id: String,
 }
 
 #[derive(Serialize)]
@@ -103,6 +141,8 @@ struct RoomView<'a> {
     question_title: &'a str,
     question_body: &'a str,
     question_url: &'a str,
+    problem_id: &'a str,
+    join_code: Option<&'a str>,
     started_at: Option<i64>,
     ended_at: Option<i64>,
 }
@@ -119,6 +159,8 @@ impl Interview {
             question_title: &self.question_title,
             question_body: &self.question_body,
             question_url: &self.question_url,
+            problem_id: &self.problem_id,
+            join_code: self.join_code.as_deref(),
             started_at: self.started_at,
             ended_at: self.ended_at,
         }
@@ -177,174 +219,14 @@ impl Interview {
     }
 }
 
-#[derive(FromRow, Serialize)]
-pub struct Account {
-    pub(crate) id: String,
-    username: String,
-}
-
-pub(crate) async fn account(headers: &HeaderMap, db: &PgPool) -> ApiResult<Option<Account>> {
-    let Some(cookie) = headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            v.split(';')
-                .find_map(|part| part.trim().strip_prefix("pairprep_session="))
-        })
-    else {
-        return Ok(None);
-    };
-    Ok(sqlx::query_as("SELECT accounts.id, username FROM accounts JOIN account_sessions ON accounts.id = account_id WHERE token = $1 AND expires_at > $2")
-        .bind(cookie).bind(now()).fetch_optional(db).await?)
-}
-
-#[derive(Deserialize)]
-pub struct Credentials {
-    username: String,
-    password: String,
-    #[serde(rename = "pilotCode")]
-    pilot_code: Option<String>,
-}
-
-pub async fn signup(State(app): State<App>, Json(input): Json<Credentials>) -> ApiResult<Response> {
-    authorize_account(app, input, true).await
-}
-
-pub async fn login(State(app): State<App>, Json(input): Json<Credentials>) -> ApiResult<Response> {
-    authorize_account(app, input, false).await
-}
-
-async fn authorize_account(app: App, input: Credentials, signup: bool) -> ApiResult<Response> {
-    if signup
-        && app
-            .pilot
-            .as_ref()
-            .is_some_and(|pilot| !pilot.allows_signup(input.pilot_code.as_deref()))
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Enter the signup code provided by the pilot organizer.",
-        ));
-    }
-    let _permit = app
-        .pilot
-        .as_ref()
-        .map(|pilot| pilot.auth_permit())
-        .transpose()?;
-    let username = input.username.trim().to_ascii_lowercase();
-    let password = input.password;
-    if !(3..=30).contains(&username.len())
-        || !username
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-    {
-        return Err(bad(
-            "Use a username with 3–30 letters, numbers, hyphens, or underscores.",
-        ));
-    }
-    if !(8..=128).contains(&password.len()) {
-        return Err(bad("Use a password between 8 and 128 characters."));
-    }
-    let id = if signup {
-        if let Some(hosted) = &app.pilot {
-            hosted.admit_signup().await?;
-        }
-        let hash = tokio::task::spawn_blocking(move || {
-            Argon2::default()
-                .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
-                .map(|value| value.to_string())
-        })
-        .await
-        .map_err(|_| bad("Could not create the account."))?
-        .map_err(|_| bad("Could not create the account."))?;
-        let id = Uuid::new_v4().to_string();
-        let count = sqlx::query("INSERT INTO accounts (id, username, password_hash) VALUES ($1, $2, $3) ON CONFLICT (username) DO NOTHING")
-            .bind(&id).bind(&username).bind(hash).execute(&app.db).await?.rows_affected();
-        if count == 0 {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "That username is already taken.",
-            ));
-        }
-        id
-    } else {
-        let Some((id, hash)): Option<(String, String)> =
-            sqlx::query_as("SELECT id, password_hash FROM accounts WHERE username = $1")
-                .bind(&username)
-                .fetch_optional(&app.db)
-                .await?
-        else {
-            return Err(bad("Username or password is incorrect."));
-        };
-        let valid = tokio::task::spawn_blocking(move || {
-            PasswordHash::new(&hash).is_ok_and(|hash| {
-                Argon2::default()
-                    .verify_password(password.as_bytes(), &hash)
-                    .is_ok()
-            })
-        })
-        .await
-        .unwrap_or(false);
-        if !valid {
-            return Err(bad("Username or password is incorrect."));
-        }
-        id
-    };
-    let session = token();
-    sqlx::query("INSERT INTO account_sessions (token, account_id, expires_at) VALUES ($1, $2, $3)")
-        .bind(&session)
-        .bind(id)
-        .bind(now() + 604800)
-        .execute(&app.db)
-        .await?;
-    let mut response = Json(json!({ "username": username })).into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&format!(
-            "pairprep_session={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800{}",
-            if app.pilot.is_some() { "; Secure" } else { "" }
-        ))
-        .expect("session cookie uses generated hexadecimal"),
-    );
-    Ok(response)
-}
-
-pub async fn me(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
-    Ok(Json(
-        json!({ "account": account(&headers, &app.db).await?, "pilotSignup": app.pilot.as_ref().is_some_and(|pilot| pilot.signup_restricted()) }),
-    ))
-}
-
-pub async fn logout(State(app): State<App>, headers: HeaderMap) -> ApiResult<Response> {
-    if let Some(cookie) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        if let Some(token) = cookie
-            .split(';')
-            .find_map(|part| part.trim().strip_prefix("pairprep_session="))
-        {
-            sqlx::query("DELETE FROM account_sessions WHERE token = $1")
-                .bind(token)
-                .execute(&app.db)
-                .await?;
-        }
-    }
-    Ok((
-        [(
-            header::SET_COOKIE,
-            if app.pilot.is_some() {
-                "pairprep_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0; Secure"
-            } else {
-                "pairprep_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
-            },
-        )],
-        StatusCode::NO_CONTENT,
-    )
-        .into_response())
-}
+pub(crate) use crate::accounts::account;
 
 pub async fn create(
     State(app): State<App>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
+    app.limits.room_create.check(&ip)?;
     let user = account(&headers, &app.db).await?;
     if let Some(hosted) = &app.pilot {
         if user.is_none() && hosted.signup_restricted() {
@@ -353,21 +235,35 @@ pub async fn create(
         hosted.admit_room_creation().await?;
     }
     let id = Uuid::new_v4().to_string();
+    let host = user.map(|user| user.id);
     let mut txn = app.db.begin().await?;
-    let data: Interview = sqlx::query_as(
-        "INSERT INTO interviews (id, host_id, host_ticket, host_retains)
-         VALUES ($1, $2, $3, $2::text IS NOT NULL) RETURNING *",
-    )
-    .bind(&id)
-    .bind(user.map(|user| user.id))
-    .bind(token())
-    .fetch_one(&mut *txn)
-    .await?;
+    // A collision among ~887 million codes is rare; retry a few times anyway.
+    let mut created = None;
+    for _ in 0..5 {
+        created = sqlx::query_as(
+            "INSERT INTO interviews (id, host_id, host_ticket, host_retains, language, join_code)
+             VALUES ($1, $2, $3, $2::text IS NOT NULL, 'plain', $4)
+             ON CONFLICT (join_code) DO NOTHING RETURNING *",
+        )
+        .bind(&id)
+        .bind(&host)
+        .bind(token())
+        .bind(join_code())
+        .fetch_optional(&mut *txn)
+        .await?;
+        if created.is_some() {
+            break;
+        }
+    }
+    let data: Interview = created.ok_or(ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Could not create a room. Try again.",
+    ))?;
     seed_snapshot(&mut txn, &id, false).await?;
     txn.commit().await?;
     let doc = load_doc(&app.db, &id).await.map_err(|error| {
         eprintln!("Room load failed: {error:#}");
-        ApiError(
+        ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not open the room.",
         )
@@ -382,6 +278,57 @@ pub async fn create(
     ))
 }
 
+/// A random join code drawn from the OS cryptographic generator. Rejection
+/// sampling keeps every character equally likely.
+fn join_code() -> String {
+    let limit = u8::MAX - u8::MAX % CODE_ALPHABET.len() as u8;
+    let mut code = String::with_capacity(CODE_LENGTH);
+    let mut byte = [0u8; 1];
+    while code.len() < CODE_LENGTH {
+        OsRng.fill_bytes(&mut byte);
+        if byte[0] < limit {
+            code.push(CODE_ALPHABET[usize::from(byte[0]) % CODE_ALPHABET.len()] as char);
+        }
+    }
+    code
+}
+
+/// Accept codes typed with spaces, dashes, or lowercase letters.
+fn normalize_code(raw: &str) -> Option<String> {
+    let code: String = raw
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-'))
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    (code.len() == CODE_LENGTH && code.bytes().all(|c| CODE_ALPHABET.contains(&c))).then_some(code)
+}
+
+/// Resolve a join code to its room. Unknown, ended, and malformed codes give
+/// the same answer, so the response reveals nothing about other rooms.
+pub async fn lookup_code(
+    State(app): State<App>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Path(raw): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    app.limits.code_lookup.check(&ip)?;
+    app.limits.code_lookup_hourly.check(&ip)?;
+    let not_found = ApiError::new(
+        StatusCode::NOT_FOUND,
+        "No open room uses that code. Check it with your interviewer.",
+    );
+    let Some(code) = normalize_code(&raw) else {
+        return Err(not_found);
+    };
+    let id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM interviews
+         WHERE join_code = $1 AND ended_at IS NULL AND retry_of IS NULL AND NOT purged",
+    )
+    .bind(code)
+    .fetch_optional(&app.db)
+    .await?;
+    id.map(|id| Json(json!({ "id": id }))).ok_or(not_found)
+}
+
 #[derive(Deserialize)]
 pub struct Guest {
     name: String,
@@ -389,10 +336,12 @@ pub struct Guest {
 
 pub async fn join(
     State(app): State<App>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Json(guest): Json<Guest>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    app.limits.join.check(&ip)?;
     let name = guest.name.trim();
     if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
         return Err(bad("Enter a display name of up to 40 characters."));
@@ -405,7 +354,7 @@ pub async fn join(
         return Err(forbidden());
     }
     if data.guest_ticket.is_some() {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::CONFLICT,
             "This room already has a candidate.",
         ));
@@ -427,7 +376,8 @@ pub async fn list(
         "SELECT * FROM interviews WHERE host_id = $1 OR guest_id = $1 ORDER BY ended_at DESC NULLS FIRST, id",
     ).bind(&user.id).fetch_all(&app.db).await?;
     Ok(Json(json!({ "rooms": rows.iter().map(|data| json!({
-        "id": data.id, "questionTitle": data.question_title, "endedAt": data.ended_at, "retryOf": data.retry_of,
+        "id": data.id, "questionTitle": data.question_title, "problemId": data.problem_id,
+        "startedAt": data.started_at, "endedAt": data.ended_at, "retryOf": data.retry_of,
         "role": if data.host_id.as_ref() == Some(&user.id) { "interviewer" } else { "candidate" },
     })).collect::<Vec<_>>() })))
 }
@@ -461,7 +411,7 @@ pub async fn access(
     }
     .ok_or_else(forbidden)?;
     if data.guest_expired(role, app.grace) {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::GONE,
             "This guest session has expired.",
         ));
@@ -496,16 +446,17 @@ pub enum Control {
     Admit,
     Start,
     End,
-    Language {
-        language: String,
-    },
     Coedit {
         enabled: bool,
     },
+    #[serde(rename_all = "camelCase")]
     Question {
         title: String,
         body: String,
+        #[serde(default)]
         url: String,
+        #[serde(default)]
+        problem_id: String,
     },
     Feedback {
         text: String,
@@ -513,6 +464,7 @@ pub enum Control {
     InsertQuestion {
         title: String,
         body: String,
+        #[serde(default)]
         url: String,
     },
 }
@@ -529,12 +481,8 @@ pub async fn control(
     if query.ticket != data.host_ticket {
         return Err(forbidden());
     }
-    if data.retry_of.is_some()
-        && !matches!(
-            control,
-            Control::Language { .. } | Control::Start | Control::End
-        )
-    {
+    app.limits.control.check(&query.ticket)?;
+    if data.retry_of.is_some() && !matches!(control, Control::Start | Control::End) {
         return Err(forbidden());
     }
     let feedback = matches!(control, Control::Feedback { .. });
@@ -585,34 +533,37 @@ pub async fn control(
         Control::Admit if next.guest_ticket.is_some() => next.admitted = true,
         Control::Start if next.started_at.is_none() => next.started_at = Some(now()),
         Control::End => next.ended_at = Some(now()),
-        Control::Language { language } if LANGUAGES.contains(&language.as_str()) => {
-            next.language = language
-        }
         Control::Coedit { enabled } => {
             if enabled != next.coedit {
                 next.edit_epoch += 1;
                 next.coedit = enabled;
             }
         }
-        Control::Question { title, body, url }
-            if title.chars().count() <= 120
-                && body.len() <= 10_000
-                && url.len() <= 1000
-                && (url.is_empty() || url.starts_with("https://")) =>
+        Control::Question {
+            title,
+            body,
+            url,
+            problem_id,
+        } if title.chars().count() <= 120
+            && body.len() <= 10_000
+            && url.len() <= 1000
+            && (url.is_empty() || url.starts_with("https://"))
+            && valid_problem_id(&problem_id) =>
         {
             next.question_title = title;
             next.question_body = body;
             next.question_url = url;
+            next.problem_id = problem_id;
         }
         Control::Feedback { text } if !text.trim().is_empty() && text.len() <= 8_000 => {
             next.feedback = text
         }
         _ => return Err(bad("That change could not be applied.")),
     }
-    sqlx::query("UPDATE interviews SET admitted=$2, coedit=$3, edit_epoch=$4, language=$5, question_title=$6, question_body=$7, question_url=$8, feedback=$9, started_at=$10, ended_at=$11 WHERE id=$1")
-        .bind(&id).bind(next.admitted).bind(next.coedit).bind(next.edit_epoch).bind(&next.language)
+    sqlx::query("UPDATE interviews SET admitted=$2, coedit=$3, edit_epoch=$4, question_title=$5, question_body=$6, question_url=$7, feedback=$8, started_at=$9, ended_at=$10, problem_id=$11 WHERE id=$1")
+        .bind(&id).bind(next.admitted).bind(next.coedit).bind(next.edit_epoch)
         .bind(&next.question_title).bind(&next.question_body).bind(&next.question_url).bind(&next.feedback)
-        .bind(next.started_at).bind(next.ended_at).execute(&app.db).await?;
+        .bind(next.started_at).bind(next.ended_at).bind(&next.problem_id).execute(&app.db).await?;
     *data = next;
     room.notify_view_changed();
     Ok(StatusCode::NO_CONTENT)
@@ -635,7 +586,10 @@ pub async fn report(
     }
     let expired = data.purged || data.expired(app.grace);
     if data.guest_expired(role, app.grace) {
-        return Err(ApiError(StatusCode::GONE, "This guest report has expired."));
+        return Err(ApiError::new(
+            StatusCode::GONE,
+            "This guest report has expired.",
+        ));
     }
     let mut drafts = serde_json::Map::new();
     if !expired {
@@ -646,11 +600,6 @@ pub async fn report(
             }
         }
     }
-    let runs = if expired {
-        Vec::new()
-    } else {
-        crate::execution::history(&app.db, &id).await?
-    };
     let mut view = serde_json::to_value(data.view()).expect("room view is serializable");
     if expired {
         view["guestName"] = json!(null);
@@ -663,7 +612,7 @@ pub async fn report(
         data.ended_at.map(|end| end + app.grace)
     };
     Ok(Json(json!({
-        "room":view, "drafts": drafts, "runs": runs, "feedback": if expired { "" } else { &data.feedback },
+        "room":view, "drafts": drafts, "feedback": if expired { "" } else { &data.feedback },
         "expiresAt": expires_at,
         "canClaim": !expired && data.account_id(role).is_none(),
         "canRetry": role == Participant::Candidate && !expired && data.guest_id.is_some() && !data.question_title.trim().is_empty(),
@@ -738,10 +687,6 @@ pub async fn purge(app: &App) -> anyhow::Result<()> {
             .bind(&data.id)
             .execute(&mut *txn)
             .await?;
-        sqlx::query("DELETE FROM code_runs WHERE room_id=$1")
-            .bind(&data.id)
-            .execute(&mut *txn)
-            .await?;
         sqlx::query("DELETE FROM doc_updates WHERE room_id=$1")
             .bind(&data.id)
             .execute(&mut *txn)
@@ -793,33 +738,20 @@ pub async fn load_interviews(db: &PgPool) -> anyhow::Result<Vec<(String, std::sy
     Ok(rooms)
 }
 
+/// A new room starts with one empty plain-text draft.
 pub fn starter_snapshot() -> Vec<u8> {
-    use yrs::Text;
     let doc = yrs::Doc::new();
-    for (mode, starter) in [
-        ("plain", ""),
-        (
-            "python",
-            "def solve():\n    pass\n\n\nif __name__ == \"__main__\":\n    solve()\n",
-        ),
-        (
-            "cpp",
-            "#include <iostream>\n\nint main() {\n    return 0;\n}\n",
-        ),
-        (
-            "java",
-            "class Main {\n    public static void main(String[] args) {\n    }\n}\n",
-        ),
-    ] {
-        let text = doc.get_or_insert_text(format!("code:{mode}"));
-        if !starter.is_empty() {
-            text.insert(&mut doc.transact_mut(), 0, starter);
-        }
-    }
-    let snapshot = doc
-        .transact()
-        .encode_state_as_update_v1(&StateVector::default());
-    snapshot
+    doc.get_or_insert_text("code:plain");
+    doc.transact()
+        .encode_state_as_update_v1(&StateVector::default())
+}
+
+/// Built-in problem IDs are short slugs; custom questions use an empty ID.
+fn valid_problem_id(id: &str) -> bool {
+    id.len() <= 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
 fn format_question(language: &str, parts: [&str; 3]) -> String {
@@ -855,7 +787,43 @@ fn format_question(language: &str, parts: [&str; 3]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_question;
+    use super::{CODE_ALPHABET, format_question, join_code, normalize_code, valid_problem_id};
+
+    #[test]
+    fn join_codes_use_the_unambiguous_alphabet() {
+        for _ in 0..200 {
+            let code = join_code();
+            assert_eq!(code.len(), 6);
+            assert!(code.bytes().all(|c| CODE_ALPHABET.contains(&c)));
+            assert!(!code.contains(['0', 'O', '1', 'I', 'L']));
+        }
+    }
+
+    #[test]
+    fn normalizes_typed_join_codes() {
+        assert_eq!(normalize_code("abc-234").as_deref(), Some("ABC234"));
+        assert_eq!(normalize_code(" xyz 789 ").as_deref(), Some("XYZ789"));
+        assert_eq!(normalize_code("ABC23"), None);
+        assert_eq!(normalize_code("ABC10O"), None);
+        assert_eq!(normalize_code("AB'--1"), None);
+    }
+
+    #[test]
+    fn accepts_only_slug_problem_ids() {
+        assert!(valid_problem_id(""));
+        assert!(valid_problem_id("two-sum"));
+        assert!(!valid_problem_id("Two Sum"));
+        assert!(!valid_problem_id("../etc"));
+        assert!(!valid_problem_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn plain_rooms_insert_the_question_as_text() {
+        assert_eq!(
+            format_question("plain", ["Title", "Body", ""]),
+            "Title\nBody"
+        );
+    }
 
     #[test]
     fn inserts_each_question_line_as_a_comment() {
