@@ -25,6 +25,10 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
   let room: RoomState | undefined
   let waiting = false
   let collaboration = newDocument()
+  // A replacement document that is syncing in the background. The editor keeps
+  // showing `collaboration` (read-only) until the replacement is complete, so
+  // the screen never flashes empty.
+  let pending: Collaboration | undefined
   let requestedSync = false
   let synced = false
   let uploaded = 0
@@ -51,8 +55,14 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
     return { doc, awareness }
   }
 
+  /** The document that protocol messages read from and write to. */
+  function active(): Collaboration {
+    return pending ?? collaboration
+  }
+
   function publishStatus() {
     if (ended) change.onStatus('Closed')
+    else if (pending) change.onStatus('Connecting')
     else if (!isOpen()) change.onStatus(connectedOnce ? 'Reconnecting' : 'Connecting')
     else if (waiting) change.onStatus('Waiting')
     else if (!room) change.onStatus('Connecting')
@@ -80,7 +90,7 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
     requestedSync = true
     const request = encoding.createEncoder()
     encoding.writeVarUint(request, 0)
-    syncProtocol.writeSyncStep1(request, collaboration.doc)
+    syncProtocol.writeSyncStep1(request, active().doc)
     socket!.send(encoding.toUint8Array(request))
   }
 
@@ -94,10 +104,21 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
     socket!.send(encoding.toUint8Array(encoder))
   }
 
+  /** Start rebuilding from the server's copy without blanking the editor. */
   function replaceDocument() {
-    collaboration.doc.destroy()
-    collaboration = newDocument()
+    pending?.doc.destroy()
+    pending = newDocument()
+  }
+
+  /** The replacement finished syncing: show it and retire the old document. */
+  function promotePending() {
+    if (!pending) return
+    const previous = collaboration
+    collaboration = pending
+    pending = undefined
     change.onDocument(collaboration)
+    // Let the editor rebind before the old document goes away.
+    setTimeout(() => previous.doc.destroy(), 1000)
   }
 
   async function open() {
@@ -145,7 +166,10 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
             ended = true
             current.close()
           } else if (access.role === 'interviewer' && previous && previous.coedit !== room.coedit) {
-            replaceDocument()
+            // Gaining write access: an observer's copy only ever came from the
+            // server, so keep it and reconnect as a writer. Losing write access:
+            // local edits may have been refused, so rebuild from the server.
+            if (!room.coedit) replaceDocument()
             if (requestedSync) current.close()
             else requestSync()
           } else if (access.role === 'interviewer' || room.admitted) requestSync()
@@ -165,8 +189,9 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
       if (type === 0) {
         const reply = encoding.createEncoder()
         encoding.writeVarUint(reply, 0)
-        const step = syncProtocol.readSyncMessage(decoder, reply, collaboration.doc, remote)
+        const step = syncProtocol.readSyncMessage(decoder, reply, active().doc, remote)
         if (step === syncProtocol.messageYjsSyncStep2) {
+          promotePending()
           synced = true
           connectedOnce = true
           const name = access.role === 'interviewer' ? 'Interviewer' : room?.guestName ?? 'Candidate'
@@ -198,6 +223,7 @@ export function connectRoom(id: string, access: Access, change: OnChange) {
     clearInterval(sendPresence)
     clearTimeout(retry)
     socket?.close()
+    pending?.doc.destroy()
     collaboration.doc.destroy()
   }
 }

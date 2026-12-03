@@ -264,7 +264,7 @@ test('a room, paginated replay, and feedback survive an API restart', { timeout:
   await request(first.address, action, { action: 'feedback', text: 'Explain the invariant.' })
   const before = await (await request(first.address, `${base}/replay?ticket=${room.ticket}`)).json()
   await request(first.address, `${base}/replay/feedback?ticket=${room.ticket}`, {
-    atMs: before.startMs, body: 'Read the initial prompt.', language: 'python',
+    atMs: before.startMs, body: 'Read the initial prompt.', language: 'plain',
   })
   await stop(first.server)
 
@@ -274,15 +274,16 @@ test('a room, paginated replay, and feedback survive an API restart', { timeout:
   const report = await (await request(second.address, `${base}/report?ticket=${guest.ticket}`)).json()
   assert.equal(report.room.questionTitle, title)
   assert.equal(report.feedback, 'Explain the invariant.')
-  assert.ok(report.drafts.python.startsWith("# Restart practice\n# Show your approach."))
-  assert.ok(report.drafts.python.includes("def solve"))
+  assert.ok(report.room.joinCode === null || /^[A-Z2-9]{6}$/.test(report.room.joinCode))
+  assert.ok(report.drafts.plain.startsWith('Restart practice\nShow your approach.\n\n'))
+  assert.equal(report.drafts.python, undefined)
   const manifest = await (await request(second.address, `${base}/replay?ticket=${guest.ticket}`)).json()
   assert.equal(manifest.notes[0].body, 'Read the initial prompt.')
   assert.equal(manifest.canPublish, false)
   const doc = new Y.Doc()
   t.after(() => doc.destroy())
   Y.applyUpdate(doc, Buffer.from(manifest.snapshot, 'base64'))
-  assert.ok(doc.getText('code:python').toString().startsWith('def solve'))
+  assert.equal(doc.getText('code:plain').toString(), '')
   const updatesUrl = `${base}/replay/updates?ticket=${guest.ticket}&after=`
   const firstPage = await (await request(second.address, updatesUrl + manifest.afterSeq)).json()
   assert.equal(firstPage.edits.length, 48)
@@ -293,6 +294,6 @@ test('a room, paginated replay, and feedback survive an API restart', { timeout:
   for (const edit of [...firstPage.edits, ...lastPage.edits]) {
     Y.applyUpdate(doc, Buffer.from(edit.update, 'base64'))
   }
-  assert.equal(doc.getText('code:python').toString(), report.drafts.python)
+  assert.equal(doc.getText('code:plain').toString(), report.drafts.plain)
 
 })

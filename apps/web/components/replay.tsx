@@ -1,9 +1,8 @@
 'use client'
 
-import { FormEvent, useEffect, useRef, useState } from 'react'
-import { CodeRun, Language, api, languages } from '@/lib/api'
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { Language, api, languages as labels } from '@/lib/api'
 import { ReplayDocument, ReplayEdit, ReplayManifest, ReplayNote, ReplayPage, elapsed } from '@/lib/replay'
-import { RunOutput } from './execution'
 
 type Playback = {
   start: number
@@ -13,19 +12,17 @@ type Playback = {
   canPublish: boolean
 }
 
-export default function Replay({ base, ticket, initialLanguage, runs }: {
+/** Step through saved edits. `languages` lists the drafts this room used. */
+export default function Replay({ base, ticket, languages }: {
   base: string
   ticket: string
-  initialLanguage: Language
-  runs: CodeRun[]
+  languages: Language[]
 }) {
   const document = useRef<ReplayDocument | null>(null)
   const [playback, setPlayback] = useState<Playback>()
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
-  const [language, setLanguage] = useState(initialLanguage)
-  const [code, setCode] = useState('')
-  const [chosenRun, setChosenRun] = useState<CodeRun>()
+  const [language, setLanguage] = useState<Language>(languages[0] ?? 'plain')
   const [note, setNote] = useState('')
   const [startedPublish, setStartedPublish] = useState(false)
   const [error, setError] = useState('')
@@ -63,9 +60,12 @@ export default function Replay({ base, ticket, initialLanguage, runs }: {
     }
   }, [base, ticket])
 
-  useEffect(() => {
-    if (playback && document.current) setCode(document.current.render(time, language))
-  }, [time, language, playback])
+  // Derive the draft during render so the text always matches the time shown.
+  // ReplayDocument caches its position, so stepping is cheap.
+  const code = useMemo(
+    () => (playback && document.current ? document.current.render(time, language) : ''),
+    [time, language, playback],
+  )
 
   useEffect(() => {
     if (!playing || !playback) return
@@ -83,15 +83,13 @@ export default function Replay({ base, ticket, initialLanguage, runs }: {
     if (!playback) return
     playbackTime.current = time >= playback.end ? playback.start - 1 : time
     if (!playing && time >= playback.end) setTime(playbackTime.current)
-    setChosenRun(undefined)
     setPlaying(!playing)
   }
 
-  function seek(next: number, draft?: Language, run?: CodeRun) {
+  function seek(next: number, draft?: Language) {
     setPlaying(false)
     setTime(next)
-    setChosenRun(run)
-    if (draft) setLanguage(draft)
+    if (draft && languages.includes(draft)) setLanguage(draft)
   }
 
   async function publish(event: FormEvent<HTMLFormElement>) {
@@ -136,36 +134,28 @@ export default function Replay({ base, ticket, initialLanguage, runs }: {
         value={time} onChange={event => seek(Number(event.target.value))} />
       <span className="timer" aria-label="Replay time">{label(time)} / {label(end)}</span>
     </div>
-    <div className="report-head">
-      <span className="muted">{chosenRun ? 'Executed draft' : current
-        ? `${current.participant === 'candidate' ? 'Candidate' : 'Interviewer'} update at ${label(current.atMs)}`
+    <div className="section-head">
+      <span className="muted small">{current
+        ? `${current.participant === 'candidate' ? 'Candidate' : 'Interviewer'} edit at ${label(current.atMs)}`
         : 'Starting draft'}</span>
-      <select aria-label="Replay language" value={language} onChange={event => { setChosenRun(undefined); setLanguage(event.target.value as Language) }}>
-        {Object.entries(languages).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}
-      </select>
+      {languages.length > 1 && <select aria-label="Replay draft" value={language} onChange={event => setLanguage(event.target.value as Language)}>
+        {languages.map(key => <option key={key} value={key}>{labels[key].label}</option>)}
+      </select>}
     </div>
-    <pre data-testid="replay-code">{(chosenRun?.source ?? code) || 'No code in this draft yet.'}</pre>
-    {runs.length > 0 && <div className="replay-events">
-      <h3>Code runs</h3>
-      {[...runs].sort((a, b) => a.createdAt - b.createdAt).map(run =>
-        <button className="secondary" key={run.id} onClick={() => seek(run.createdAt, run.language, run)}>
-          {label(run.createdAt)} · {languages[run.language].label} run
-        </button>,
-      )}
-      {chosenRun && <div className="run-detail"><RunOutput run={chosenRun} /></div>}
-    </div>}
+    <pre className="code-block" data-testid="replay-code" data-time={time}>{code || 'Nothing written yet at this point.'}</pre>
     <div className="replay-events">
       <h3>Feedback at specific moments</h3>
       {notes.length ? notes.map(item => <div className="replay-note" key={item.id}>
         <button className="secondary" onClick={() => seek(item.atMs, item.language)}>
-          Jump to {label(item.atMs)} · {languages[item.language].label}
+          Jump to {label(item.atMs)}
         </button>
         <p>{item.body}</p>
       </div>) : <p className="muted">No timestamped feedback yet.</p>}
     </div>
-    {canPublish && <form className="entry-form" onSubmit={publish}>
+    {canPublish && <form className="stack" onSubmit={publish}>
       <label>Feedback at {label(time)}
-        <textarea value={note} onChange={event => setNote(event.target.value)} maxLength={2000} required rows={3} />
+        <textarea value={note} onChange={event => setNote(event.target.value)} maxLength={2000} required rows={3}
+          placeholder="A note tied to this moment in the interview" />
       </label>
       <button className="primary" disabled={startedPublish || playing}>Publish timestamped feedback</button>
     </form>}

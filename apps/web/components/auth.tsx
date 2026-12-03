@@ -1,24 +1,17 @@
 'use client'
 
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, useState } from 'react'
 import { Account, api } from '@/lib/api'
+import { useAccount } from '@/lib/account'
 
 export default function AuthForm({ onAccount, initialSignup = false }: {
   onAccount: (user: Account) => void
   initialSignup?: boolean
 }) {
+  const { pilotSignup } = useAccount()
   const [signup, setSignup] = useState(initialSignup)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [pilot, setPilot] = useState(false)
-
-  useEffect(() => {
-    let active = true
-    api<{ pilotSignup: boolean }>('/me').then(result => {
-      if (active) setPilot(result.pilotSignup)
-    }).catch(() => {})
-    return () => { active = false }
-  }, [])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -35,15 +28,20 @@ export default function AuthForm({ onAccount, initialSignup = false }: {
     }
   }
 
-  return <form className="entry-form" onSubmit={submit}>
-    <h2>{signup ? 'Create an account' : 'Sign in'}</h2>
+  return <form className="auth-form" onSubmit={submit}>
+    <div className="auth-head">
+      <h2>{signup ? 'Create your account' : 'Welcome back'}</h2>
+      <p className="muted">{signup ? 'Keep interview reports and practice history in one place.' : 'Sign in to see your sessions.'}</p>
+    </div>
     <label>Username<input name="username" autoComplete="username" minLength={3} maxLength={30} required /></label>
-    <label>Password<input type="password" name="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={8} required /></label>
-    {signup && pilot && <label>Pilot signup code<input name="pilotCode" type="password" autoComplete="off" required maxLength={128} /></label>}
+    <label>Password<input type="password" name="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={8} maxLength={128} required /></label>
+    {signup && pilotSignup && <label>Pilot signup code<input name="pilotCode" type="password" autoComplete="off" required maxLength={128} /></label>}
     {error && <p className="error" role="alert">{error}</p>}
-    <button className="primary" disabled={busy}>{signup ? 'Create account' : 'Sign in'}</button>
-    <button type="button" className="text-button" onClick={() => { setSignup(!signup); setError('') }}>
-      {signup ? 'Already have an account? Sign in' : 'Create an account'}
-    </button>
+    <button className="primary wide" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}</button>
+    <p className="auth-switch muted">{signup ? 'Already have an account?' : 'New to PairPrep?'}{' '}
+      <button type="button" className="text-button" onClick={() => { setSignup(!signup); setError('') }}>
+        {signup ? 'Sign in instead' : 'Create one'}
+      </button>
+    </p>
   </form>
 }
