@@ -2,6 +2,8 @@
 
 PairPrep is an open-source platform for mock coding interviews. Create a room, share the link, and collaborate in a live editor for Python, C++, Java, or plain text. Guests can host or join without an account. Both participants can review the finished interview, and an account lets each person keep sessions in their history. [MIT license](LICENSE)
 
+[Try PairPrep online](https://pairprepmock.vercel.app/)
+
 ## Run locally
 
 Install Git, Node.js 22 or later, stable Rust, Docker with Compose, and OpenSSL. Clone the repository and open it in your terminal.
