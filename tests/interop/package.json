@@ -1,0 +1,14 @@
+{
+  "name": "pairprep-interop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test interop.test.mjs"
+  },
+  "dependencies": {
+    "lib0": "0.2.114",
+    "ws": "8.18.3",
+    "y-protocols": "1.0.6",
+    "yjs": "13.6.31"
+  }
+}
