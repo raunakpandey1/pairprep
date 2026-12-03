@@ -1,0 +1,30 @@
+{
+  "name": "pairprep-web",
+  "private": true,
+  "scripts": {
+    "editor:assets": "node scripts/editor-assets.mjs",
+    "dev": "npm run editor:assets && next dev --hostname 127.0.0.1",
+    "build": "npm run editor:assets && next build",
+    "start": "next start --hostname 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "4.7.0",
+    "lib0": "0.2.114",
+    "monaco-editor": "0.52.2",
+    "next": "16.4.6",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "y-monaco": "0.1.6",
+    "y-protocols": "1.0.6",
+    "yjs": "13.6.31"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.59.1",
+    "@types/node": "^22",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5.9"
+  }
+}
