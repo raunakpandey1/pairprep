@@ -25,3 +25,7 @@ secrets/
 *.sqlite*
 *.log
 .DS_Store
+
+# Private project notes
+/docs/
+/BUILD_PROMPT.md
