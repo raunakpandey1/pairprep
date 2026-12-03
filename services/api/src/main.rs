@@ -55,12 +55,13 @@ struct RoomState {
 }
 
 impl Room {
-    async fn frame_for(&self, participant: Participant) -> Option<Frame> {
+    async fn frame_for(&self, participant: Participant, grace: i64) -> Option<Frame> {
         self.state
             .lock()
             .await
             .interview
             .as_ref()
+            .filter(|data| !data.purged && !data.guest_expired(participant, grace))
             .map(|data| data.live_frame(participant))
     }
 
@@ -131,7 +132,7 @@ async fn main() -> Result<()> {
     ensure!(
         pilot.is_none()
             || (secret.is_none() && std::env::var_os("PAIRPREP_DEV_GRACE_SECONDS").is_none()),
-        "pilot mode cannot use test identities or a development expiry override"
+        "hosted mode cannot use test identities or a development expiry override"
     );
     ensure!(
         secret.as_ref().is_none_or(|secret| secret.len() >= 32),
@@ -313,13 +314,8 @@ async fn upgrade(
         };
         let state = room.state.lock().await;
         if let Some(data) = &state.interview {
-            if data.host_ticket == ticket {
-                Some(Participant::Interviewer)
-            } else if data.guest_ticket.as_deref() == Some(&ticket) {
-                Some(Participant::Candidate)
-            } else {
-                None
-            }
+            data.role(&ticket)
+                .filter(|role| !data.purged && !data.guest_expired(*role, app.grace))
         } else {
             app.secret.as_ref().and_then(|secret| {
                 [
@@ -338,7 +334,9 @@ async fn upgrade(
     ws.max_message_size(MAX_FRAME)
         .max_frame_size(MAX_FRAME)
         .on_upgrade(move |socket| async move {
-            if let Err(error) = serve(socket, &app.db, &room_id, &room, participant).await {
+            if let Err(error) =
+                serve(socket, &app.db, &room_id, &room, participant, app.grace).await
+            {
                 eprintln!("Room connection closed: {error:#}");
             }
         })
@@ -350,13 +348,14 @@ async fn serve(
     room_id: &str,
     room: &Room,
     participant: Participant,
+    grace: i64,
 ) -> Result<()> {
     let mut events = room.events.subscribe();
     let connection = next_connection_id();
     let mut upload = 0;
     let mut started_sync = false;
     let mut write_epoch = None;
-    if let Some(frame) = room.frame_for(participant).await {
+    if let Some(frame) = room.frame_for(participant, grace).await {
         socket.send(frame).await?;
     }
     let mut presence = None;
@@ -412,7 +411,7 @@ async fn serve(
             }
             event = events.recv() => match event {
                 Ok(RoomEvent::ViewChanged) => {
-                    if let Some(frame) = room.frame_for(participant).await {
+                    if let Some(frame) = room.frame_for(participant, grace).await {
                         socket.send(frame).await?;
                     }
                 }

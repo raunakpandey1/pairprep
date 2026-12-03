@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -32,18 +32,23 @@ struct SocketTicket {
 
 pub struct Pilot {
     origin: HeaderValue,
-    signup_code: String,
+    signup_code: Option<String>,
     tickets: Mutex<HashMap<String, SocketTicket>>,
     auth_slots: Arc<Semaphore>,
+    signups: Mutex<VecDeque<Instant>>,
+    room_creations: Mutex<VecDeque<Instant>>,
 }
 
 impl Pilot {
     pub fn from_env() -> Result<Option<Self>> {
-        let mode = std::env::var("APP_ENV").context("set APP_ENV to dev or pilot")?;
+        let mode = std::env::var("APP_ENV").context("set APP_ENV to dev, pilot, or production")?;
         if mode == "dev" {
             return Ok(None);
         }
-        ensure!(mode == "pilot", "set APP_ENV to dev or pilot");
+        ensure!(
+            matches!(mode.as_str(), "pilot" | "production"),
+            "set APP_ENV to dev, pilot, or production"
+        );
         let raw =
             std::env::var("PAIRPREP_PUBLIC_ORIGIN").context("set the exact HTTPS pilot origin")?;
         let uri: Uri = raw.parse().context("invalid pilot origin")?;
@@ -55,18 +60,24 @@ impl Pilot {
                     == uri.authority().map(|authority| authority.as_str()),
             "pilot origin must be an HTTPS origin without a path"
         );
-        let signup_code =
-            std::env::var("PAIRPREP_PILOT_SIGNUP_CODE").context("set a pilot signup code")?;
-        ensure!(
-            (24..=128).contains(&signup_code.len())
-                && signup_code.bytes().all(|c| c.is_ascii_alphanumeric()),
-            "pilot signup code must contain 24–128 ASCII letters and numbers"
-        );
+        let signup_code = if mode == "pilot" {
+            let code =
+                std::env::var("PAIRPREP_PILOT_SIGNUP_CODE").context("set a pilot signup code")?;
+            ensure!(
+                (24..=128).contains(&code.len()) && code.bytes().all(|c| c.is_ascii_alphanumeric()),
+                "pilot signup code must contain 24–128 ASCII letters and numbers"
+            );
+            Some(code)
+        } else {
+            None
+        };
         Ok(Some(Self {
             origin: HeaderValue::from_str(&raw)?,
             signup_code,
             tickets: Mutex::default(),
             auth_slots: Arc::new(Semaphore::new(2)),
+            signups: Mutex::default(),
+            room_creations: Mutex::default(),
         }))
     }
 
@@ -75,10 +86,33 @@ impl Pilot {
     }
 
     pub fn allows_signup(&self, provided: Option<&str>) -> bool {
-        self.signup_code
-            .as_bytes()
-            .ct_eq(provided.unwrap_or_default().as_bytes())
-            .into()
+        self.signup_code.as_ref().is_none_or(|code| {
+            code.as_bytes()
+                .ct_eq(provided.unwrap_or_default().as_bytes())
+                .into()
+        })
+    }
+
+    pub fn signup_restricted(&self) -> bool {
+        self.signup_code.is_some()
+    }
+
+    pub async fn admit_signup(&self) -> Result<(), ApiError> {
+        admit(
+            &self.signups,
+            30,
+            "Too many new accounts. Try again in a minute.",
+        )
+        .await
+    }
+
+    pub async fn admit_room_creation(&self) -> Result<(), ApiError> {
+        admit(
+            &self.room_creations,
+            60,
+            "Too many new rooms. Try again in a minute.",
+        )
+        .await
     }
 
     pub fn auth_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
@@ -97,6 +131,26 @@ impl Pilot {
             .is_some_and(|ticket| ticket.room_id == room && ticket.expires > Instant::now());
         valid.then(|| tickets.remove(token).expect("ticket was checked").role)
     }
+}
+
+async fn admit(
+    events: &Mutex<VecDeque<Instant>>,
+    limit: usize,
+    message: &'static str,
+) -> Result<(), ApiError> {
+    let mut events = events.lock().await;
+    let now = Instant::now();
+    while events
+        .front()
+        .is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(60))
+    {
+        events.pop_front();
+    }
+    if events.len() >= limit {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, message));
+    }
+    events.push_back(now);
+    Ok(())
 }
 
 pub async fn middleware(State(app): State<App>, mut request: Request, next: Next) -> Response {
@@ -150,14 +204,8 @@ pub async fn issue(
     let found = room(&app, &id).await?;
     let state = found.state.lock().await;
     let data = state.interview.as_ref().ok_or_else(forbidden)?;
-    let role = if data.host_ticket == query.ticket {
-        Participant::Interviewer
-    } else if data.guest_ticket.as_deref() == Some(&query.ticket) {
-        Participant::Candidate
-    } else {
-        return Err(forbidden());
-    };
-    if data.purged || data.expired(app.grace) {
+    let role = data.role(&query.ticket).ok_or_else(forbidden)?;
+    if data.purged || data.expired(app.grace) || data.guest_expired(role, app.grace) {
         return Err(forbidden());
     }
     drop(state);

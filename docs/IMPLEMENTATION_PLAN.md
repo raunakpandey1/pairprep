@@ -11,7 +11,7 @@ Build PairPrep as a free hosted and MIT-licensed application. Next.js owns the i
 | 4. Hosted execution | Isolated runs for Python, C++, and Java, with custom input, per-user and per-room limits, and output history. | Run uses the selected saved draft revision, returns compiler or runtime output, and stays within execution limits. Plain Text has no Run action. |
 | 5. Practice improvements | Replay, timestamped feedback, and independent retries. Add text chat or private notes if pilot users need them. | A candidate can jump to a moment discussed in feedback and retry the question while preserving the original session. |
 
-For the initial guest policy, both participants can view a guest report during a 24-hour grace period. After expiration the interviewer retains summary metadata. Treat this product policy as a pilot assumption to validate. Before the hosted pilot, expire abandoned guest rooms as well as ended sessions.
+Guests can host or join without an account. Either participant can save a completed interview to an account during the 24-hour review window. Guest-only rooms close after 24 hours if left open and are removed when the review window expires if neither participant has saved the session.
 
 ## Phase 5 review and retries
 
@@ -61,7 +61,7 @@ npm --prefix apps/web ci
 npm --prefix apps/web run dev
 ```
 
-Open [PairPrep on localhost](http://127.0.0.1:3000), create an account and a practice room, and open the copied link in a second browser profile. Admit the guest and complete a practice interview. The developer API binds to loopback, and both processes should use the same machine. See `apps/web/.env.example` if using different ports.
+Open [PairPrep on localhost](http://127.0.0.1:3000), create a practice room as a guest, and open the copied link in a second browser profile. Admit the candidate, complete the practice interview, and save the finished session to an account. The developer API binds to loopback, and both processes should use the same machine. See `apps/web/.env.example` if using different ports.
 
 With both processes running and Google Chrome installed, run `npm --prefix apps/web run test:e2e`. To verify short guest expiry in a dedicated test database, start the API with `PAIRPREP_DEV_GRACE_SECONDS=12`, then run with `PAIRPREP_TEST_GUEST_EXPIRY=1`. The normal local default is 24 hours.
 

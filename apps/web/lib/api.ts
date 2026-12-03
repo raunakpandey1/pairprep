@@ -19,7 +19,7 @@ export type RoomState = {
   startedAt: number | null
   endedAt: number | null
 }
-export type Access = { ticket: string; role: 'interviewer' | 'candidate' }
+export type Access = { ticket: string; role: 'interviewer' | 'candidate'; endedAt?: number | null }
 export type Account = { username: string }
 export type Summary = {
   id: string
@@ -72,7 +72,7 @@ export async function api<T>(path: string, input?: unknown): Promise<T> {
   })
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}))
-    throw new Error(problem.error ?? 'PairPrep could not reach the local server.')
+    throw new Error(problem.error ?? 'PairPrep could not reach the server.')
   }
   return response.status === 204 ? undefined as T : response.json()
 }

@@ -115,6 +115,7 @@ test('two partners complete and keep a mock interview', async ({ browser }) => {
   await expect(guest.getByTestId('final-code')).toContainText('candidateFirst')
   const returning = await browser.newPage()
   await returning.goto('/')
+  await returning.getByRole('button', { name: 'Sign in', exact: true }).click()
   await returning.getByLabel('Username').fill(`guest-${name}`)
   await returning.getByLabel('Password').fill('local-e2e-password')
   await returning.getByRole('button', { name: 'Sign in', exact: true }).click()
@@ -125,36 +126,47 @@ test('two partners complete and keep a mock interview', async ({ browser }) => {
   await host.close()
 })
 
-test('unclaimed guest report expires and leaves a host summary', async ({ browser }) => {
+test('an expired guest report is removed unless an account keeps it', async ({ browser }) => {
   test.skip(process.env.PAIRPREP_TEST_GUEST_EXPIRY !== '1', 'Requires a short PAIRPREP_DEV_GRACE_SECONDS on the API.')
   const host = await browser.newContext()
   const guest = await browser.newContext()
   const api = '/api/pairprep'
-  expect((await host.request.post(`${api}/signup`, {
-    data: { username: `expiry-${marker()}`, password: 'local-e2e-password' },
-  })).ok()).toBeTruthy()
-  const room = await (await host.request.post(`${api}/rooms`, { data: {} })).json()
-  const url = `${api}/rooms/${room.id}`
-  const access = await (await guest.request.post(`${url}/join`, { data: { name: 'Guest' } })).json()
-  expect((await host.request.post(`${url}/control?ticket=${room.ticket}`, {
-    data: { action: 'admit' },
-  })).ok()).toBeTruthy()
-  expect((await host.request.post(`${url}/control?ticket=${room.ticket}`, {
-    data: { action: 'end' },
-  })).ok()).toBeTruthy()
-  expect((await guest.request.get(`${url}/report?ticket=${access.ticket}`)).ok()).toBeTruthy()
-  const replay = await (await host.request.get(`${url}/replay?ticket=${room.ticket}`)).json()
-  expect((await host.request.post(`${url}/replay/feedback?ticket=${room.ticket}`, {
-    data: { atMs: replay.startMs, language: 'python', body: 'Guest-only feedback to expire.' },
-  })).status()).toBe(201)
-  const guestReplay = await (await guest.request.get(`${url}/replay?ticket=${access.ticket}`)).json()
-  expect(guestReplay.notes).toHaveLength(1)
-  await expect.poll(async () => (await guest.request.get(`${url}/report?ticket=${access.ticket}`)).status(), {
-    timeout: 35_000,
-  }).toBeGreaterThanOrEqual(400)
-  const report = await (await host.request.get(`${url}/report?ticket=${room.ticket}`)).json()
-  expect(report).toMatchObject({ expired: true, drafts: {}, feedback: '' })
-  expect((await host.request.get(`${url}/replay?ticket=${room.ticket}`)).status()).toBe(410)
-  await guest.close()
-  await host.close()
+  async function endRoom() {
+    const room = await (await host.request.post(`${api}/rooms`, { data: {} })).json()
+    const url = `${api}/rooms/${room.id}`
+    const candidate = await (await guest.request.post(`${url}/join`, { data: { name: 'Guest' } })).json()
+    for (const action of ['admit', 'end']) {
+      expect((await host.request.post(`${url}/control?ticket=${room.ticket}`, { data: { action } })).ok()).toBeTruthy()
+    }
+    expect((await guest.request.get(`${url}/report?ticket=${candidate.ticket}`)).ok()).toBeTruthy()
+    const replay = await (await host.request.get(`${url}/replay?ticket=${room.ticket}`)).json()
+    expect((await host.request.post(`${url}/replay/feedback?ticket=${room.ticket}`, {
+      data: { atMs: replay.startMs, language: 'python', body: 'Feedback from a guest host.' },
+    })).status()).toBe(201)
+    return { room, url, candidate }
+  }
+  try {
+    const discarded = await endRoom()
+    const saved = await endRoom()
+    expect((await host.request.post(`${saved.url}/claim?ticket=${saved.room.ticket}`, { data: {} })).status()).toBe(403)
+    expect((await host.request.post(`${api}/signup`, {
+      data: { username: `expiry-${marker()}`, password: 'local-e2e-password' },
+    })).ok()).toBeTruthy()
+    expect((await host.request.post(`${saved.url}/claim?ticket=${saved.room.ticket}`, { data: {} })).status()).toBe(204)
+    expect((await host.request.post(`${saved.url}/claim?ticket=${saved.room.ticket}`, { data: {} })).status()).toBe(204)
+    const history = await (await host.request.get(`${api}/rooms`)).json()
+    expect(history.rooms.map((room: { id: string }) => room.id)).toEqual([saved.room.id])
+    await expect.poll(async () => (await guest.request.get(`${saved.url}/report?ticket=${saved.candidate.ticket}`)).status(), {
+      timeout: 35_000,
+    }).toBe(410)
+    expect((await guest.request.get(`${saved.url}/replay?ticket=${saved.candidate.ticket}`)).status()).toBe(410)
+    await expect.poll(async () => (await host.request.get(`${discarded.url}/access?ticket=${discarded.room.ticket}`)).status()).toBe(403)
+    const report = await (await host.request.get(`${saved.url}/report?ticket=${saved.room.ticket}`)).json()
+    expect(report).toMatchObject({ expired: false, expiresAt: null, canClaim: false })
+    const replay = await (await host.request.get(`${saved.url}/replay?ticket=${saved.room.ticket}`)).json()
+    expect(replay.notes[0].body).toBe('Feedback from a guest host.')
+  } finally {
+    await guest.close()
+    await host.close()
+  }
 })

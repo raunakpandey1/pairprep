@@ -161,13 +161,9 @@ pub struct Run {
 }
 
 fn role(interview: &Interview, ticket: &str) -> Option<Participant> {
-    if interview.host_ticket == ticket {
-        Some(Participant::Interviewer)
-    } else if interview.guest_ticket.as_deref() == Some(ticket) && interview.admitted {
-        Some(Participant::Candidate)
-    } else {
-        None
-    }
+    interview
+        .role(ticket)
+        .filter(|role| *role != Participant::Candidate || interview.admitted)
 }
 
 pub async fn history(db: &PgPool, room_id: &str) -> Result<Vec<Run>, sqlx::Error> {
@@ -191,11 +187,14 @@ pub async fn list(
         .ok_or_else(forbidden)?;
     let state = room.state.lock().await;
     let data = state.interview.as_ref().ok_or_else(forbidden)?;
-    if role(data, &query.ticket).is_none() || data.purged || data.expired(app.grace) {
+    let role = role(data, &query.ticket).ok_or_else(forbidden)?;
+    if data.purged || data.expired(app.grace) || data.guest_expired(role, app.grace) {
         return Err(forbidden());
     }
+    let enabled = app.runner.is_some()
+        && (data.host_id.is_some() || (role == Participant::Candidate && data.guest_id.is_some()));
     Ok(Json(
-        json!({ "enabled": app.runner.is_some(), "runs": history(&app.db, &id).await? }),
+        json!({ "enabled": enabled, "runs": history(&app.db, &id).await? }),
     ))
 }
 

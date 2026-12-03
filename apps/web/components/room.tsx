@@ -20,6 +20,7 @@ export default function RoomPage({ id }: { id: string }) {
   const [closedBeforeAdmission, setClosedBeforeAdmission] = useState(false)
   const [status, setStatus] = useState<ConnectionStatus>('Connecting')
   const [error, setError] = useState('')
+  const [unavailable, setUnavailable] = useState('')
   const [copied, setCopied] = useState(false)
   const [showQuestion, setShowQuestion] = useState(true)
   const [questionWidth, setQuestionWidth] = useState(29)
@@ -34,15 +35,19 @@ export default function RoomPage({ id }: { id: string }) {
   useEffect(() => {
     let active = true
     const existing = previousAccess(id)
-    if (existing) setAccess(existing)
-    else api<Access>(`${path}/access`).then(value => {
+    const query = existing ? `?ticket=${encodeURIComponent(existing.ticket)}` : ''
+    api<Access>(`${path}/access${query}`).then(value => {
       if (active) { remember(id, value); setAccess(value) }
-    }).catch(() => { if (active) setAccess(null) })
+    }).catch(cause => {
+      if (!active) return
+      if (existing) setUnavailable(cause.message)
+      else setAccess(null)
+    })
     return () => { active = false }
   }, [id, path])
 
   useEffect(() => {
-    if (access) return connectRoom(id, access, {
+    if (access && !access.endedAt) return connectRoom(id, access, {
       onDocument: setCollaboration,
       onRoom: value => { setAdmissionPending(false); setRoom(value) },
       onWaiting: ended => { setAdmissionPending(true); setClosedBeforeAdmission(ended) },
@@ -96,7 +101,7 @@ export default function RoomPage({ id }: { id: string }) {
     if (access) await api(`${path}/control?ticket=${encodeURIComponent(access.ticket)}`, { action, ...question })
   }
 
-  if (access && room?.endedAt) return <SessionReport id={id} access={access} />
+  if (access && (access.endedAt || room?.endedAt)) return <SessionReport id={id} access={access} />
   const waiting = access?.role === 'candidate' && admissionPending
   const language = room?.language ?? 'python'
   const elapsed = `${String(Math.floor(clock / 60)).padStart(2, '0')}:${String(clock % 60).padStart(2, '0')}`
@@ -116,12 +121,13 @@ export default function RoomPage({ id }: { id: string }) {
         <button className="primary" disabled={joining}>{joining ? 'Joining…' : 'Join room'}</button>
       </form>
     </main>}
-    {access === undefined && <main className="entry"><p className="muted">Opening room…</p></main>}
+    {unavailable && <main className="entry"><section className="card entry-form"><h1>Room unavailable</h1><p role="alert">{unavailable}</p><Link href="/">Back to PairPrep</Link></section></main>}
+    {access === undefined && !unavailable && <main className="entry"><p className="muted">Opening room…</p></main>}
     {waiting && <main className="entry"><section className="card entry-form">
       <h1>{closedBeforeAdmission ? 'This room closed' : 'Waiting for the interviewer'}</h1>
       <p className="muted">{closedBeforeAdmission ? 'Ask your interviewer for a new invitation.' : 'You’ll enter the room as soon as you’re admitted.'}</p>
     </section></main>}
-    {access && !room && !waiting && <main className="entry"><p className="muted">Connecting to the local room…</p></main>}
+    {access && !room && !waiting && <main className="entry"><p className="muted">Connecting to the room…</p></main>}
     {access && room && !waiting && <main className="workspace">
       <div className="room-heading">
         <div><p className="muted">{practice ? 'Practice attempt' : 'Practice room'}</p><h1>{room.questionTitle || 'Coding interview'}</h1></div>

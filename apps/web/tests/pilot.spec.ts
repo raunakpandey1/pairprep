@@ -4,8 +4,8 @@ import { expect, test } from '@playwright/test'
 const origin = process.env.PAIRPREP_PILOT_TEST_ORIGIN
 const signupCode = process.env.PAIRPREP_PILOT_TEST_SIGNUP_CODE
 
-test('private HTTPS pilot gates signup and carries an invited browser through a secure room', async ({ browser }) => {
-  test.skip(!origin || !signupCode, 'Requires the local HTTPS pilot stack and its test signup code.')
+test('secure hosting preserves guest admission and lets a participant save to their account', async ({ browser }) => {
+  test.skip(!origin, 'Requires the local HTTPS test stack.')
   const base = origin!
   const host = await browser.newContext({ ignoreHTTPSErrors: true })
   const guest = await browser.newContext({ ignoreHTTPSErrors: true })
@@ -16,23 +16,25 @@ test('private HTTPS pilot gates signup and carries an invited browser through a 
     })
     expect(otherOrigin.status()).toBe(403)
     const credentials = { username: `pilot-${randomBytes(5).toString('hex')}`, password: 'pilot-test-password' }
-    const closedSignup = await host.request.post(`${base}/api/pairprep/signup`, {
-      headers: { Origin: base },
-      data: credentials,
-    })
-    expect(closedSignup.status()).toBe(403)
     const hostPage = await host.newPage()
     const guestPage = await guest.newPage()
     await hostPage.goto(base)
-    await hostPage.getByRole('button', { name: 'Create an account' }).click()
-    await hostPage.getByLabel('Username').fill(credentials.username)
-    await hostPage.getByLabel('Password').fill(credentials.password)
-    await hostPage.getByLabel('Pilot signup code').fill(signupCode!)
-    await hostPage.getByRole('button', { name: 'Create account', exact: true }).click()
+    if (signupCode) {
+      const closedSignup = await host.request.post(`${base}/api/pairprep/signup`, {
+        headers: { Origin: base },
+        data: credentials,
+      })
+      expect(closedSignup.status()).toBe(403)
+      await hostPage.getByRole('button', { name: 'Create an account' }).click()
+      await hostPage.getByLabel('Username').fill(credentials.username)
+      await hostPage.getByLabel('Password').fill(credentials.password)
+      await hostPage.getByLabel('Pilot signup code').fill(signupCode)
+      await hostPage.getByRole('button', { name: 'Create account', exact: true }).click()
+    } else {
+      await expect(hostPage.getByLabel('Username')).toHaveCount(0)
+    }
     await hostPage.getByRole('button', { name: 'Create practice room' }).click()
     await expect(hostPage.getByRole('button', { name: 'Copy invite link' })).toBeVisible()
-    const session = (await host.cookies()).find(cookie => cookie.name === 'pairprep_session')
-    expect(session).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Strict' })
     const roomUrl = new URL(hostPage.url())
     const roomApi = `${base}/api/pairprep${roomUrl.pathname}`
     const roomId = roomUrl.pathname.split('/').pop()!
@@ -102,6 +104,21 @@ test('private HTTPS pilot gates signup and carries an invited browser through a 
     await hostPage.getByRole('button', { name: 'Confirm end interview' }).click()
     await expect(hostPage.getByTestId('final-code')).toContainText('secureSync')
     await expect(guestPage.getByTestId('final-code')).toContainText('secureSync')
+    if (!signupCode) {
+      expect((await host.cookies()).some(cookie => cookie.name === 'pairprep_session')).toBe(false)
+      await hostPage.reload()
+      await expect(hostPage.getByTestId('final-code')).toContainText('secureSync')
+      await hostPage.getByRole('button', { name: 'Keep this session' }).click()
+      await hostPage.getByLabel('Username').fill(credentials.username)
+      await hostPage.getByLabel('Password').fill(credentials.password)
+      await expect(hostPage.getByLabel('Pilot signup code')).toHaveCount(0)
+      await hostPage.getByRole('button', { name: 'Create account', exact: true }).click()
+      await expect(hostPage.getByText('Saved to your session history.')).toBeVisible()
+      await hostPage.getByRole('link', { name: 'PairPrep' }).click()
+      await expect(hostPage.getByRole('link', { name: /Binary Search/ })).toBeVisible()
+    }
+    const session = (await host.cookies()).find(cookie => cookie.name === 'pairprep_session')
+    expect(session).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Strict' })
   } finally {
     await guest.close()
     await host.close()

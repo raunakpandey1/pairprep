@@ -38,7 +38,7 @@ The README's "Collaboration architecture" section defines these; this list is a 
 - A Tokio mutex serializes changes to a room and its yrs document. Never hold a yrs transaction across `.await`.
 - The client sets Monaco read-only for observers. The server answers observers' sync requests without starting an upload handshake. It rejects observer writes and allows awareness messages. When the server drops an update, it forces that client to discard its local document and resync.
 - An edit is acknowledged once its update is committed to `doc_updates`. The acknowledgment identifies the latest committed upload for that connection. The UI shows "Saved" when all pending local edits are acknowledged.
-- The local prototype uses Postgres-backed session cookies for REST and room-scoped WebSocket tickets. Before a hosted pilot, move to expiring tickets and hosted authentication settings.
+- Hosted production uses Postgres-backed session cookies and one-use, expiring WebSocket tickets scoped to a room. Anyone can create an account or start an interview as a guest. A guest can sign in or create an account when they choose to save a finished interview.
 
 ## First implementation milestone
 
@@ -75,7 +75,7 @@ Room isolation, permission enforcement, and durable sync are completion criteria
 ## Subsequent milestones
 
 1. Add account login, guest-to-account claiming, invitation admission, room controls, custom questions, and the DSA sheet picker.
-2. Add shared session reports with question snapshots, final drafts, and published feedback. Test that both participants can view a guest report during the grace period and that expired guest content is purged unless the session was claimed.
+2. Add shared reports with question snapshots, final drafts, and published feedback. Test that either participant can keep a report and that guest access expires for each participant independently. Remove reports nobody keeps after the grace period.
 3. Pilot the invite, editor, and report with real pairs using a separate calling app and local code execution.
 4. Verify the implemented isolated execution service with restricted networking and time, CPU, memory, and output limits.
    - Keep the runner separate from application credentials and the database.

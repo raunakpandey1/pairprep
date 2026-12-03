@@ -18,20 +18,20 @@ use crate::{
 const PAGE_SIZE: i64 = 48;
 
 fn report_access(data: &Interview, ticket: &str, grace: i64) -> Result<bool, ApiError> {
-    let host = data.host_ticket == ticket;
-    if !host && (!data.admitted || data.guest_ticket.as_deref() != Some(ticket)) {
+    let role = data.role(ticket).ok_or_else(forbidden)?;
+    if role == crate::Participant::Candidate && !data.admitted {
         return Err(forbidden());
     }
     if data.ended_at.is_none() {
         return Err(bad("Replay is available after the session ends."));
     }
-    if data.purged || data.expired(grace) {
+    if data.purged || data.expired(grace) || data.guest_expired(role, grace) {
         return Err(ApiError(
             StatusCode::GONE,
             "The replay expired with the guest report.",
         ));
     }
-    Ok(host)
+    Ok(role == crate::Participant::Interviewer)
 }
 
 async fn bounds(db: &PgPool, data: &Interview) -> Result<(i64, i64), ApiError> {

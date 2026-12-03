@@ -25,11 +25,15 @@ Prepared the Render Blueprint and Vercel frontend configuration. The browser tes
 
 On December 2, 2026, configured Git-based releases from `main`. Vercel builds the Next.js project under `apps/web`, and Render builds changes under `services/api`. Verified both configuration files locally and confirmed the release configuration reached GitHub. The first end-to-end hosted deployment and a real-user remote interview still need verification.
 
+The public release now lets guests create rooms as well as join them. Either participant can save a finished report to an account. The review window remains 24 hours for guests. Unsaved guest rooms left open close after 24 hours and begin their review window.
+
+Verified guest hosting, candidate admission, reconnect, and open signup in two Chrome contexts against the production build over local HTTPS. The database tests verified that unclaimed reports expire and a saved report stays in its owner's history. The collaboration suite passed its restart and replay checks.
+
 ## Phase 3 pilot checklist
 
 - Start with a few pairs who already practice coding interviews together. Schedule one real mock interview per pair.
 - Use two browser windows or profiles on the same machine for the local walkthrough. Use the [managed deployment guide](../MANAGED_DEPLOYMENT.md) to verify the hosted setup before inviting remote users. The current developer server binds to loopback.
-- Have the interviewer create a room, share the link, admit the candidate, choose a question, and start the timer. Use an external calling app and have the candidate run code in their own development environment.
+- Have the interviewer create a guest room, share the link, admit the candidate, choose a question, and start the timer. Use an external calling app and have the candidate run code in their own development environment.
 - End the room, publish one concrete piece of feedback, and ask both partners to open the report. Tell guests before starting that reports expire after 24 hours unless claimed.
 - Record where a pair needed help, whether they reviewed their report afterward, and whether they chose another session. Look for repeat practice and specific improvements to the workflow.
 

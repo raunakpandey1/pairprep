@@ -23,6 +23,7 @@ use yrs::{
 };
 
 pub const GRACE_SECONDS: i64 = 24 * 60 * 60;
+const UNSAVED_ROOM_SECONDS: i64 = 24 * 60 * 60;
 pub const LANGUAGES: [&str; 4] = ["plain", "cpp", "java", "python"];
 type ApiResult<T> = Result<T, ApiError>;
 
@@ -70,6 +71,7 @@ pub(crate) fn token() -> String {
 pub struct Interview {
     pub id: String,
     pub(crate) host_id: Option<String>,
+    host_retains: bool,
     pub host_ticket: String,
     pub(crate) guest_id: Option<String>,
     pub guest_ticket: Option<String>,
@@ -137,10 +139,41 @@ impl Interview {
         self.can_view(role) && (role == Participant::Candidate || self.coedit)
     }
 
+    fn retained(&self) -> bool {
+        self.host_retains || self.guest_id.is_some() || self.retry_of.is_some()
+    }
+
     pub(crate) fn expired(&self, grace: i64) -> bool {
-        self.retry_of.is_none()
-            && self.guest_id.is_none()
-            && self.ended_at.is_some_and(|end| end + grace <= now())
+        !self.retained() && self.ended_at.is_some_and(|end| end + grace <= now())
+    }
+
+    fn account_id(&self, role: Participant) -> Option<&str> {
+        match role {
+            Participant::Interviewer => self.host_id.as_deref(),
+            Participant::Candidate => self.guest_id.as_deref(),
+            Participant::Observer => None,
+        }
+    }
+
+    fn guest_expiry(&self, role: Participant, grace: i64) -> Option<i64> {
+        self.ended_at
+            .filter(|_| self.account_id(role).is_none())
+            .map(|end| end + grace)
+    }
+
+    pub(crate) fn guest_expired(&self, role: Participant, grace: i64) -> bool {
+        self.guest_expiry(role, grace)
+            .is_some_and(|end| end <= now())
+    }
+
+    pub(crate) fn role(&self, ticket: &str) -> Option<Participant> {
+        if self.host_ticket == ticket {
+            Some(Participant::Interviewer)
+        } else if self.guest_ticket.as_deref() == Some(ticket) {
+            Some(Participant::Candidate)
+        } else {
+            None
+        }
     }
 }
 
@@ -213,6 +246,9 @@ async fn authorize_account(app: App, input: Credentials, signup: bool) -> ApiRes
         return Err(bad("Use a password between 8 and 128 characters."));
     }
     let id = if signup {
+        if let Some(hosted) = &app.pilot {
+            hosted.admit_signup().await?;
+        }
         let hash = tokio::task::spawn_blocking(move || {
             Argon2::default()
                 .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
@@ -275,7 +311,7 @@ async fn authorize_account(app: App, input: Credentials, signup: bool) -> ApiRes
 
 pub async fn me(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
     Ok(Json(
-        json!({ "account": account(&headers, &app.db).await?, "pilotSignup": app.pilot.is_some() }),
+        json!({ "account": account(&headers, &app.db).await?, "pilotSignup": app.pilot.as_ref().is_some_and(|pilot| pilot.signup_restricted()) }),
     ))
 }
 
@@ -309,14 +345,21 @@ pub async fn create(
     State(app): State<App>,
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let user = account(&headers, &app.db).await?.ok_or_else(forbidden)?;
+    let user = account(&headers, &app.db).await?;
+    if let Some(hosted) = &app.pilot {
+        if user.is_none() && hosted.signup_restricted() {
+            return Err(forbidden());
+        }
+        hosted.admit_room_creation().await?;
+    }
     let id = Uuid::new_v4().to_string();
     let mut txn = app.db.begin().await?;
     let data: Interview = sqlx::query_as(
-        "INSERT INTO interviews (id, host_id, host_ticket) VALUES ($1, $2, $3) RETURNING *",
+        "INSERT INTO interviews (id, host_id, host_ticket, host_retains)
+         VALUES ($1, $2, $3, $2::text IS NOT NULL) RETURNING *",
     )
     .bind(&id)
-    .bind(user.id)
+    .bind(user.map(|user| user.id))
     .bind(token())
     .fetch_one(&mut *txn)
     .await?;
@@ -389,26 +432,53 @@ pub async fn list(
     })).collect::<Vec<_>>() })))
 }
 
+#[derive(Deserialize)]
+pub struct AccessQuery {
+    ticket: Option<String>,
+}
+
 pub async fn access(
     State(app): State<App>,
     Path(id): Path<String>,
+    Query(query): Query<AccessQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let user = account(&headers, &app.db).await?.ok_or_else(forbidden)?;
+    let user = if query.ticket.is_none() {
+        account(&headers, &app.db).await?
+    } else {
+        None
+    };
     let room = room(&app, &id).await?;
     let current = room.state.lock().await;
     let data = current.interview.as_ref().ok_or_else(forbidden)?;
-    if data.host_id.as_ref() == Some(&user.id) {
-        return Ok(Json(
-            json!({ "ticket": data.host_ticket, "role": "interviewer" }),
+    let role = match query.ticket.as_deref() {
+        Some(ticket) => data.role(ticket),
+        None => user.as_ref().and_then(|user| {
+            [Participant::Interviewer, Participant::Candidate]
+                .into_iter()
+                .find(|role| data.account_id(*role) == Some(user.id.as_str()))
+        }),
+    }
+    .ok_or_else(forbidden)?;
+    if data.guest_expired(role, app.grace) {
+        return Err(ApiError(
+            StatusCode::GONE,
+            "This guest session has expired.",
         ));
     }
-    if data.guest_id.as_ref() == Some(&user.id) {
-        return Ok(Json(
-            json!({ "ticket": data.guest_ticket, "role": "candidate" }),
-        ));
-    }
-    Err(forbidden())
+    let ticket = if role == Participant::Interviewer {
+        Some(data.host_ticket.as_str())
+    } else {
+        data.guest_ticket.as_deref()
+    };
+    let ended_at = if role == Participant::Interviewer || data.admitted {
+        data.ended_at
+    } else {
+        None
+    };
+    Ok(Json(
+        json!({ "ticket": ticket.ok_or_else(forbidden)?, "role": role.id(), "endedAt": ended_at }),
+    ))
 }
 
 pub(crate) async fn room(app: &App, id: &str) -> ApiResult<std::sync::Arc<Room>> {
@@ -468,7 +538,11 @@ pub async fn control(
         return Err(forbidden());
     }
     let feedback = matches!(control, Control::Feedback { .. });
-    if data.purged || data.expired(app.grace) || (feedback != data.ended_at.is_some()) {
+    if data.purged
+        || data.expired(app.grace)
+        || data.guest_expired(Participant::Interviewer, app.grace)
+        || (feedback != data.ended_at.is_some())
+    {
         return Err(bad(
             "That action is unavailable at this stage of the interview.",
         ));
@@ -552,15 +626,15 @@ pub async fn report(
     let room = room(&app, &id).await?;
     let current = room.state.lock().await;
     let data = current.interview.as_ref().ok_or_else(forbidden)?;
-    let is_host = query.ticket == data.host_ticket;
-    if !is_host && (!data.admitted || data.guest_ticket.as_deref() != Some(&query.ticket)) {
+    let role = data.role(&query.ticket).ok_or_else(forbidden)?;
+    if role == Participant::Candidate && !data.admitted {
         return Err(forbidden());
     }
     if data.ended_at.is_none() {
         return Err(bad("The report opens when the interview ends."));
     }
     let expired = data.purged || data.expired(app.grace);
-    if expired && !is_host {
+    if data.guest_expired(role, app.grace) {
         return Err(ApiError(StatusCode::GONE, "This guest report has expired."));
     }
     let mut drafts = serde_json::Map::new();
@@ -583,11 +657,16 @@ pub async fn report(
         view["questionBody"] = json!("");
         view["questionUrl"] = json!("");
     }
+    let expires_at = if data.retained() {
+        data.guest_expiry(role, app.grace)
+    } else {
+        data.ended_at.map(|end| end + app.grace)
+    };
     Ok(Json(json!({
         "room":view, "drafts": drafts, "runs": runs, "feedback": if expired { "" } else { &data.feedback },
-        "expiresAt": if data.guest_id.is_none() && data.retry_of.is_none() { data.ended_at.map(|end| end + app.grace) } else { None },
-        "canClaim": !is_host && !expired && data.guest_id.is_none(),
-        "canRetry": !is_host && !expired && data.guest_id.is_some() && !data.question_title.trim().is_empty(),
+        "expiresAt": expires_at,
+        "canClaim": !expired && data.account_id(role).is_none(),
+        "canRetry": role == Participant::Candidate && !expired && data.guest_id.is_some() && !data.question_title.trim().is_empty(),
         "expired": expired,
     })))
 }
@@ -602,21 +681,28 @@ pub async fn claim(
     let room = room(&app, &id).await?;
     let mut current = room.state.lock().await;
     let data = current.interview.as_mut().ok_or_else(forbidden)?;
-    if data.guest_ticket.as_deref() != Some(&query.ticket)
-        || !data.admitted
+    let role = data.role(&query.ticket).ok_or_else(forbidden)?;
+    if (role == Participant::Candidate && !data.admitted)
         || data.expired(app.grace)
+        || data.guest_expired(role, app.grace)
         || data.purged
         || data.ended_at.is_none()
-        || data.guest_id.as_ref().is_some_and(|id| id != &user.id)
+        || data.account_id(role).is_some_and(|id| id != user.id)
     {
         return Err(forbidden());
     }
-    sqlx::query("UPDATE interviews SET guest_id=$2 WHERE id=$1")
+    let claim = match role {
+        Participant::Interviewer => {
+            "UPDATE interviews SET host_id=$2, host_retains=TRUE WHERE id=$1 RETURNING *"
+        }
+        Participant::Candidate => "UPDATE interviews SET guest_id=$2 WHERE id=$1 RETURNING *",
+        Participant::Observer => return Err(forbidden()),
+    };
+    *data = sqlx::query_as(claim)
         .bind(id)
         .bind(&user.id)
-        .execute(&app.db)
+        .fetch_one(&app.db)
         .await?;
-    data.guest_id = Some(user.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -627,7 +713,24 @@ pub async fn purge(app: &App) -> anyhow::Result<()> {
         let Some(data) = current.interview.as_mut() else {
             continue;
         };
-        if data.purged || !data.expired(app.grace) {
+        if data.purged {
+            continue;
+        }
+        if data.host_id.is_none()
+            && !data.retained()
+            && data.ended_at.is_none()
+            && data.opened_ms / 1000 + UNSAVED_ROOM_SECONDS <= now()
+        {
+            let ended_at = data.opened_ms / 1000 + UNSAVED_ROOM_SECONDS;
+            sqlx::query("UPDATE interviews SET ended_at=$2 WHERE id=$1")
+                .bind(&data.id)
+                .bind(ended_at)
+                .execute(&app.db)
+                .await?;
+            data.ended_at = Some(ended_at);
+            room.notify_view_changed();
+        }
+        if !data.expired(app.grace) {
             continue;
         }
         let mut txn = app.db.begin().await?;
@@ -647,6 +750,19 @@ pub async fn purge(app: &App) -> anyhow::Result<()> {
             .bind(&data.id)
             .execute(&mut *txn)
             .await?;
+        if data.host_id.is_none() {
+            let id = data.id.clone();
+            sqlx::query("DELETE FROM interviews WHERE id=$1")
+                .bind(&id)
+                .execute(&mut *txn)
+                .await?;
+            txn.commit().await?;
+            data.purged = true;
+            current.doc = yrs::Doc::new();
+            drop(current);
+            app.rooms.write().await.remove(&id);
+            continue;
+        }
         sqlx::query("UPDATE interviews SET guest_name=NULL, guest_ticket=NULL, question_body='', question_url='', feedback='', purged=TRUE WHERE id=$1")
             .bind(&data.id).execute(&mut *txn).await?;
         txn.commit().await?;
