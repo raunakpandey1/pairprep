@@ -59,11 +59,24 @@ test('two partners complete and keep a mock interview', async ({ browser }) => {
   await expect.poll(() => cursor.evaluate(element => getComputedStyle(element, '::after').content)).toBe('"Riley"')
   await typeCode(host, 'notAllowed')
   await expect(code(guest)).not.toContainText('notAllowed')
+  // Clicking around while observing leaves no interviewer label for the candidate.
+  const hostCursor = guest.locator('[class*="yRemoteSelectionHead-"]')
+  await expect(hostCursor).toHaveCount(1)
+  await expect.poll(() => hostCursor.evaluate(element => getComputedStyle(element).visibility)).toBe('hidden')
 
   const coedit = host.getByRole('switch', { name: 'Co-edit' })
   await coedit.click()
   await expect(coedit).toBeChecked()
   await expect(host.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible()
+  // While the interviewer types, the candidate sees where; after a pause it fades.
+  await typeCode(host, 'hostTyping')
+  await expect(code(guest)).toContainText('hostTyping')
+  await expect.poll(() => hostCursor.evaluate(element => getComputedStyle(element).visibility)).toBe('visible')
+  await expect.poll(() => hostCursor.evaluate(element => getComputedStyle(element, '::after').content)).toBe('"Interviewer"')
+  await expect.poll(() => hostCursor.evaluate(element => getComputedStyle(element).visibility), { timeout: 8_000 }).toBe('hidden')
+  // The interviewer keeps seeing the idle candidate's cursor and name.
+  await expect.poll(() => cursor.evaluate(element => getComputedStyle(element).visibility)).toBe('visible')
+  await expect.poll(() => cursor.evaluate(element => getComputedStyle(element, '::after').content)).toBe('"Riley"')
   await Promise.all([typeCode(host, 'hostEdit'), typeCode(guest, 'guestEdit')])
   for (const page of [host, guest]) {
     await expect(code(page)).toContainText('hostEdit')
