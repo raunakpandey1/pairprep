@@ -11,12 +11,17 @@ export default function Home() {
   const router = useRouter()
   const [user, setUser] = useState<Account | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [restricted, setRestricted] = useState(false)
+  const [authMode, setAuthMode] = useState<'signin' | 'signup' | null>(null)
   const [rooms, setRooms] = useState<Summary[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    api<{ account: Account | null }>('/me').then(result => setUser(result.account))
+    api<{ account: Account | null; pilotSignup: boolean }>('/me').then(result => {
+      setUser(result.account)
+      setRestricted(result.pilotSignup)
+    })
       .catch(cause => setError(cause.message)).finally(() => setLoaded(true))
   }, [])
 
@@ -51,15 +56,23 @@ export default function Home() {
   return <>
     <header className="topbar"><Brand /><div className="header-actions">
       {user && <><span className="muted">{user.username}</span><button className="secondary" onClick={logout}>Sign out</button></>}
+      {loaded && !user && (authMode
+        ? <button className="secondary" onClick={() => setAuthMode(null)}>Close account form</button>
+        : <><button className="text-button" onClick={() => setAuthMode('signin')}>Sign in</button>
+          <button className="secondary" onClick={() => setAuthMode('signup')}>Create an account</button></>)}
     </div></header>
     <main className="home">
       <section className="home-hero">
         <h1>{user ? 'Practice rooms' : <>Practice coding<br />interviews together.</>}</h1>
         <p>{user ? 'Create a room and share the link with your practice partner.' : 'Bring a partner, work through a problem in the same editor, and review the interview afterward.'}</p>
-        {user && <button className="primary" onClick={create} disabled={busy}>{busy ? 'Creating…' : 'Create practice room'}</button>}
+        {loaded && !authMode && (!restricted || user) && <button className="primary" onClick={create} disabled={busy}>{busy ? 'Creating…' : 'Create practice room'}</button>}
+        {loaded && !authMode && !user && !restricted && <p className="muted">Host or join as a guest. Create an account to keep sessions in your history.</p>}
       </section>
       {error && <p className="error" role="alert">{error}</p>}
-      {loaded && !user && <div className="sign-in card"><AuthForm onAccount={setUser} /></div>}
+      {authMode && !user && <div className="sign-in card"><AuthForm initialSignup={authMode === 'signup'} onAccount={account => {
+        setUser(account)
+        setAuthMode(null)
+      }} /></div>}
       {user && <section className="card history">
         <h2>Session history</h2>
         {!rooms.length && <p className="muted">Your practice sessions will appear here.</p>}

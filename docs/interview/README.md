@@ -26,9 +26,9 @@ Use these as rehearsal notes. **STAR** means Situation, Task, Action, and Result
 ## How did you balance easy onboarding with session history?
 
 - **Situation:** Someone opening an invitation may want to practice immediately and decide about an account afterward.
-- **Task:** Make joining simple while letting candidates keep useful feedback voluntarily.
-- **Action:** Separate guest admission from account login. Open a time-limited report to both participants and let the guest attach it to their signed-in account.
-- **Result:** The rehearsal covers the guest joining an interview and returning to the report afterwards. Whether this policy improves conversion or repeat practice is a pilot question.
+- **Task:** Make hosting and joining simple while letting participants keep useful feedback voluntarily.
+- **Action:** Allow guests to create or join a room. Give both guests time-limited report access and let each participant attach the report to their own account. Expire an unclaimed participant's access even if their partner saves the report.
+- **Result:** Browser scenarios cover a guest host keeping an interview, a candidate saving to their own history, and a guest report expiring. Whether this policy improves repeat practice remains a question for real users.
 
 ## How did you make sure Run used the draft on screen?
 

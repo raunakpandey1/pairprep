@@ -10,12 +10,10 @@ services:
     healthCheckPath: /health
     envVars:
       - key: APP_ENV
-        value: pilot
+        value: production
       - key: PAIRPREP_ADDR
         value: 0.0.0.0:10000
       - key: PAIRPREP_PUBLIC_ORIGIN
-        sync: false
-      - key: PAIRPREP_PILOT_SIGNUP_CODE
         sync: false
       - key: DATABASE_URL
         fromDatabase:

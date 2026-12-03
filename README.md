@@ -12,7 +12,7 @@ PairPrep has a local browser prototype with shared editing, invitations, guest a
 - [Issues and decisions](docs/decisions/README.md)
 - [Interview questions with STAR answers](docs/interview/README.md)
 
-The invite-only remote pilot uses Vercel for Next.js and Render for Rust and PostgreSQL. The repository is configured to deploy from `main` once both hosting projects are connected. The first hosted interview still needs verification. See the [managed deployment guide](docs/MANAGED_DEPLOYMENT.md) for setup and smoke tests.
+The public release allows anyone to create a room, join by link, or create an account. Guests need an account only to keep a session in their history. The repository can deploy from `main` once the providers are connected. See the [managed deployment guide](docs/MANAGED_DEPLOYMENT.md) for the Vercel and Render setup and hosted smoke tests.
 
 ## Technology decision
 
@@ -42,23 +42,16 @@ Rust does not automatically improve perceived editing speed. Network distance, s
 ### Authentication
 
 - The Rust backend owns authentication with opaque session cookies stored in Postgres.
-- In pilot mode the client requests a one-use, room-scoped WebSocket ticket over the API and passes it in the connection URL. The ticket expires after 30 seconds. The API accepts requests from the configured pilot origin and requires an organizer code for account signup.
+- In hosted mode the client requests a one-use, room-scoped WebSocket ticket over the API and passes it in the connection URL. The ticket expires after 30 seconds. The API checks the configured frontend origin and bounds signup and room creation. Public production signup is open.
 - Guests receive a scoped guest token instead of an account session.
 - A local development identity is allowed only when `APP_ENV=dev` is set and the server is bound to localhost.
 
 ## Candidate identity and data retention
 
-Candidates can join in two ways:
-
-- **Guest (no signup):** the candidate enters only a display name, with no email or other personal data.
-  - The session is stored while it is live so it can recover from a server restart.
-  - Both participants can view the report during the grace window (default 24 hours after the session ends). When the window expires, purge guest session content, including document updates, snapshots, runs, feedback, and the guest participant record.
-  - During the window, the guest can choose **"Sign up to keep this session"**. This attaches the session to the new account and switches it to retained.
-  - The UI explains this at join time and again at session end.
-  - After the purge, the interviewer keeps only session metadata (date, question presented, duration), not the guest's code.
-- **Signed-up user:** sessions are retained, and the candidate can review history, feedback, and progress across sessions. A signed-in candidate who joins an invitation is attached to their account automatically.
-
-Schema: `participants.user_id` is nullable, guests have a `guest_id`, and `sessions.retention` is `ephemeral` or `retained`.
+- Guests can host a room immediately or join an invitation with a display name. While the room is live, the server stores edits so the session can recover after a restart.
+- Guests can review the report for 24 hours after the interview ends. Use the same browser tab to return to the report. During that window, either participant can choose **Keep this session** and create an account or sign in to add it to their history.
+- Rooms created or joined while signed in are added to that account's history. If one participant saves a report, the other participant's guest access still expires after 24 hours.
+- An unsaved guest-only room closes automatically after 24 hours if the interviewer leaves it open. The server deletes the room and report after the guest review window when neither participant has saved it.
 
 ## First version
 

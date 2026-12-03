@@ -83,7 +83,7 @@ export default function SessionReport({ id, access }: { id: string; access: Acce
         </div></div>
       {error && <p className="error" role="alert">{error}</p>}
       {report && <>
-        {report.expiresAt && !report.expired && <p className="muted">Guest access ends {new Date(report.expiresAt * 1000).toLocaleString()}.</p>}
+        {report.expiresAt && !report.expired && <p className="muted">This report is available until {new Date(report.expiresAt * 1000).toLocaleString()}.{report.canClaim && ' Keep this session to save it to your account.'}</p>}
         {report.expired && <p className="muted">The guest report expired. This session summary is still available.</p>}
         <div className="report-grid">
           <section className="card report-case">
@@ -105,7 +105,8 @@ export default function SessionReport({ id, access }: { id: string; access: Acce
                 else setClaiming(true)
               } catch (cause) { setError((cause as Error).message) }
             }}>Keep this session</button>}
-            {claiming && <AuthForm initialSignup onAccount={() => { void claim() }} />}
+            {claiming && <><AuthForm initialSignup onAccount={() => { void claim() }} />
+              <button className="text-button" onClick={() => setClaiming(false)}>Cancel</button></>}
             {claimed && <p role="status">Saved to your session history.</p>}
           </section>}
         </div>
