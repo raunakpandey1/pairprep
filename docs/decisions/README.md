@@ -31,9 +31,10 @@ Keep one entry per meaningful issue or decision. Record what happened, the optio
 | --- | --- | --- |
 | The waiting-room UI hid the question while room messages still carried it. | Generate room messages for each recipient. Waiting guests receive only whether the room has ended. | Admission now controls what the server transmits, including when the interviewer changes the question. |
 | The frontend and editing connection use different managed origins. | Keep browser API requests on Vercel and connect the editor to Render with expiring, one-use WebSocket tickets. | Session cookies stay on the frontend origin while the existing Rust server handles live state. |
+| Releases need to work from one repository across two providers. | Use the providers’ GitHub integrations on `main`, with Vercel rooted at `apps/web` and Render at `services/api`. Scope the pilot variables to Production and disable automatic Vercel previews. | The hosting services build from Git and hold their own runtime settings. A single production origin matches the pilot API configuration. Revisit previews when there is a separate test API. |
 
 ## Remaining issues
 
-- The managed pilot still needs the first Render and Vercel deploy and a check from two devices.
+- Verify the provider connections and first Git-triggered release, then run the remote pilot checks from two devices.
 - Guest session cleanup for abandoned rooms needs a separate policy before hosting. The implemented report expiry applies to ended sessions.
 - The PostgreSQL test port can vary locally. Use a dedicated test database and keep the API and browser environment settings aligned.

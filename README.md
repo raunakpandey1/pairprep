@@ -12,7 +12,7 @@ PairPrep has a local browser prototype with shared editing, invitations, guest a
 - [Issues and decisions](docs/decisions/README.md)
 - [Interview questions with STAR answers](docs/interview/README.md)
 
-See [Deploy PairPrep to Render and Vercel](docs/MANAGED_DEPLOYMENT.md) for the invite-only remote pilot.
+The invite-only remote pilot uses Vercel for Next.js and Render for Rust and PostgreSQL. The repository is configured to deploy from `main` once both hosting projects are connected. The first hosted interview still needs verification. See the [managed deployment guide](docs/MANAGED_DEPLOYMENT.md) for setup and smoke tests.
 
 ## Technology decision
 
@@ -42,7 +42,7 @@ Rust does not automatically improve perceived editing speed. Network distance, s
 ### Authentication
 
 - The Rust backend owns authentication with opaque session cookies stored in Postgres.
-- The local prototype uses room-scoped tickets. Expiring tickets and hosted authentication are deployment work. The client receives its ticket over REST and passes it in the WebSocket URL.
+- In pilot mode the client requests a one-use, room-scoped WebSocket ticket over the API and passes it in the connection URL. The ticket expires after 30 seconds. The API accepts requests from the configured pilot origin and requires an organizer code for account signup.
 - Guests receive a scoped guest token instead of an account session.
 - A local development identity is allowed only when `APP_ENV=dev` is set and the server is bound to localhost.
 

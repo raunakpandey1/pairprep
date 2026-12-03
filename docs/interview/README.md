@@ -51,6 +51,13 @@ Use these as rehearsal notes. **STAR** means Situation, Task, Action, and Result
 - **Action:** Generate a separate waiting message with only the room's open or closed state. Send question and editor state only after admission.
 - **Result:** The browser test checks WebSocket frames before admission and then verifies normal editing after admission.
 
+## How did you set up Git-based deployments for PairPrep?
+
+- **Situation:** PairPrep has a Next.js frontend and a Rust API in the same GitHub repository. The pilot uses a single approved frontend origin.
+- **Task:** Make releases repeatable while keeping runtime credentials in the hosting platforms.
+- **Action:** Configure both providers to deploy from `main`. Vercel builds `apps/web` and Render builds changes under `services/api`. Scope the pilot environment variables to Production and leave automatic previews disabled.
+- **Result:** The deployment settings were checked locally and pushed to GitHub. The first provider-triggered release and hosted smoke test still need verification.
+
 ## What would you do before scaling PairPrep?
 
 - **Situation:** The local implementation keeps one Rust process and one PostgreSQL database.
