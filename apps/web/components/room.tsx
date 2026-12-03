@@ -2,15 +2,21 @@
 
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
-import { CSSProperties, FormEvent, useEffect, useMemo, useState } from 'react'
-import Brand from './brand'
+import { FormEvent, useEffect, useMemo, useState } from 'react'
+import Topbar from './topbar'
+import Invite from './invite'
+import Split from './split'
 import Questions, { type Question } from './questions'
 import SessionReport from './report'
-import ExecutionPanel from './execution'
-import { Access, Language, RoomState, api, languages, previousAccess, remember } from '@/lib/api'
+import { Access, RoomState, api, previousAccess, remember } from '@/lib/api'
 import { Collaboration, ConnectionStatus, connectRoom } from '@/lib/collaboration'
 
 const SharedEditor = dynamic(() => import('./editor'), { ssr: false })
+
+const statusText: Record<ConnectionStatus, string> = {
+  Connecting: 'Connecting', Reconnecting: 'Reconnecting', Waiting: 'Waiting',
+  Saving: 'Saving', Saved: 'Saved', Live: 'Live', Closed: 'Closed',
+}
 
 export default function RoomPage({ id }: { id: string }) {
   const [access, setAccess] = useState<Access | null>()
@@ -21,9 +27,6 @@ export default function RoomPage({ id }: { id: string }) {
   const [status, setStatus] = useState<ConnectionStatus>('Connecting')
   const [error, setError] = useState('')
   const [unavailable, setUnavailable] = useState('')
-  const [copied, setCopied] = useState(false)
-  const [showQuestion, setShowQuestion] = useState(true)
-  const [questionWidth, setQuestionWidth] = useState(29)
   const [joining, setJoining] = useState(false)
   const [clock, setClock] = useState(0)
   const [confirmEnd, setConfirmEnd] = useState(false)
@@ -87,89 +90,79 @@ export default function RoomPage({ id }: { id: string }) {
     }
   }
 
-  async function copyInvite() {
-    try {
-      await navigator.clipboard.writeText(window.location.href)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch {
-      setError('Copy the room URL from your address bar.')
-    }
-  }
-
   async function questionAction(action: 'question' | 'insertQuestion', question: Question) {
     if (access) await api(`${path}/control?ticket=${encodeURIComponent(access.ticket)}`, { action, ...question })
   }
 
   if (access && (access.endedAt || room?.endedAt)) return <SessionReport id={id} access={access} />
   const waiting = access?.role === 'candidate' && admissionPending
-  const language = room?.language ?? 'python'
   const elapsed = `${String(Math.floor(clock / 60)).padStart(2, '0')}:${String(clock % 60).padStart(2, '0')}`
+  const live = Boolean(access && room && !waiting)
+
   return <>
-    <header className="topbar">
-      <Brand />
-      <div className="header-actions">{access && <><span className="role-pill">{practice ? 'Solo practice' : host ? 'Interviewer' : 'Candidate'}</span>
-        <span className="connection" role="status" data-status={status}><i />{status}</span>
-        {host && room && !practice && <button className="secondary" onClick={copyInvite}>{copied ? 'Link copied' : 'Copy invite link'}</button>}
-      </>}</div>
-    </header>
+    <Topbar>{live && <>
+      <span className="role-pill">{practice ? 'Solo practice' : host ? 'Interviewer' : 'Candidate'}</span>
+      <span className="connection" role="status" data-status={status}><i />{statusText[status]}</span>
+      {host && !practice && <Invite code={room!.joinCode} />}
+    </>}</Topbar>
     {access === null && <main className="entry">
-      <form className="card entry-form" onSubmit={join}>
-        <h1>Join practice room</h1><p className="muted">Your practice partner will admit you when they’re ready.</p>
-        <label>Display name<input name="name" maxLength={40} placeholder="Your name" required /></label>
+      <form className="card entry-card" onSubmit={join}>
+        <h1>Join practice room</h1>
+        <p className="muted">Your interviewer will let you in when they’re ready.</p>
+        <label>Display name<input name="name" maxLength={40} placeholder="Your name" autoComplete="name" required /></label>
         {error && <p role="alert" className="error">{error}</p>}
-        <button className="primary" disabled={joining}>{joining ? 'Joining…' : 'Join room'}</button>
+        <button className="primary wide" disabled={joining}>{joining ? 'Joining…' : 'Join room'}</button>
       </form>
     </main>}
-    {unavailable && <main className="entry"><section className="card entry-form"><h1>Room unavailable</h1><p role="alert">{unavailable}</p><Link href="/">Back to PairPrep</Link></section></main>}
+    {unavailable && <main className="entry"><section className="card entry-card"><h1>Room unavailable</h1><p role="alert">{unavailable}</p><Link className="text-link" href="/">Back to PairPrep</Link></section></main>}
     {access === undefined && !unavailable && <main className="entry"><p className="muted">Opening room…</p></main>}
-    {waiting && <main className="entry"><section className="card entry-form">
+    {waiting && <main className="entry"><section className="card entry-card waiting-card">
+      {!closedBeforeAdmission && <span className="pulse" aria-hidden="true" />}
       <h1>{closedBeforeAdmission ? 'This room closed' : 'Waiting for the interviewer'}</h1>
-      <p className="muted">{closedBeforeAdmission ? 'Ask your interviewer for a new invitation.' : 'You’ll enter the room as soon as you’re admitted.'}</p>
+      <p className="muted">{closedBeforeAdmission ? 'Ask your interviewer for a new invitation.' : 'You’ll enter the room as soon as you’re admitted. Keep this tab open.'}</p>
     </section></main>}
     {access && !room && !waiting && <main className="entry"><p className="muted">Connecting to the room…</p></main>}
-    {access && room && !waiting && <main className="workspace">
-      <div className="room-heading">
-        <div><p className="muted">{practice ? 'Practice attempt' : 'Practice room'}</p><h1>{room.questionTitle || 'Coding interview'}</h1></div>
-        <div className="header-actions">
-          {room.retryOf && <Link className="source-link" href={`/rooms/${room.retryOf}`}>Original interview</Link>}
-          <time aria-label="Elapsed time" className="timer">{elapsed}</time>
+    {live && room && <main className="workspace">
+      <div className="room-bar">
+        <div className="room-title">
+          <p className="eyebrow">{practice ? 'Practice attempt' : 'Mock interview'}</p>
+          <h1>{room.questionTitle || 'Coding interview'}</h1>
+        </div>
+        <div className="room-actions">
+          {room.retryOf && <Link className="text-link small" href={`/rooms/${room.retryOf}`}>Original interview</Link>}
+          <time aria-label="Elapsed time" className="timer" data-running={Boolean(room.startedAt)}>{elapsed}</time>
           {host && !room.startedAt && <button className="secondary" onClick={() => change('start')}>Start timer</button>}
           {host && <button className={confirmEnd ? 'danger' : 'secondary'} onClick={() => {
             if (confirmEnd) void change('end')
             else setConfirmEnd(true)
           }}>{confirmEnd ? (practice ? 'Confirm finish attempt' : 'Confirm end interview') : (practice ? 'Finish attempt' : 'End interview')}</button>}
-          {host && confirmEnd && <button className="text-button" onClick={() => setConfirmEnd(false)}>Cancel</button>}
+          {host && confirmEnd && <button className="ghost" onClick={() => setConfirmEnd(false)}>Cancel</button>}
         </div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {host && !practice && !room.admitted && <div className="waiting-notice" role="status">
-        <span>{room.guestName ? `${room.guestName} is waiting to join.` : 'Waiting for a candidate to join.'}</span>
+        <span><span className="pulse small" aria-hidden="true" />{room.guestName ? `${room.guestName} is waiting to join.` : 'Waiting for a candidate to join. Share the invite code or link.'}</span>
         {room.guestName && <button className="primary" onClick={() => change('admit')}>Admit {room.guestName}</button>}
       </div>}
-      <div className="room-grid" data-question={showQuestion} style={{ '--question-width': `${questionWidth}%` } as CSSProperties}>
-        <section className="editor-panel">
-          <div className="panel-heading editor-toolbar">
-            <span className="file"><span aria-hidden="true">⌘</span> {languages[language].file}</span>
-            <div className="header-actions">
-              {host && !practice && <label className="toggle"><input type="checkbox" checked={room.coedit} onChange={event => change('coedit', { enabled: event.target.checked })} />Co-edit</label>}
-              <select aria-label="Editor language" value={language} disabled={!host} onChange={event => change('language', { language: event.target.value as Language })}>
-                {Object.entries(languages).map(([key, info]) => <option key={key} value={key}>{info.label}</option>)}
-              </select>
-              {!showQuestion && <button className="secondary" onClick={() => setShowQuestion(true)}>Show question</button>}
-            </div>
+      <Split storageKey="pairprep-question-width" label="question panel"
+        left={<Questions room={room} host={host && !practice} present={question => questionAction('question', question)}
+          insert={question => questionAction('insertQuestion', question)} />}
+        right={<section className="editor-panel" aria-label="Shared editor">
+          <div className="panel-head">
+            <span className="panel-title">Shared editor</span>
+            {host && !practice && <label className="switch">
+              <input type="checkbox" role="switch" checked={room.coedit} aria-describedby="coedit-help"
+                onChange={event => change('coedit', { enabled: event.target.checked })} />
+              <span className="switch-track" aria-hidden="true" />Co-edit
+            </label>}
           </div>
-          {collaboration && <SharedEditor collaboration={collaboration} language={language}
+          {collaboration && <SharedEditor collaboration={collaboration}
             readOnly={(host && !room.coedit) || status === 'Connecting'} />}
-          <div className="editor-footer"><span>{host && !room.coedit ? 'Observe mode' : 'Editing enabled'}</span><span>{languages[language].label}</span></div>
-          <ExecutionPanel id={id} access={access} language={language} collaboration={collaboration} connection={status} />
-        </section>
-        {showQuestion && <aside className="question-panel">
-          <div className="panel-heading"><strong>Question</strong><label className="question-width">Width<input type="range" min={25} max={45} value={questionWidth} onChange={event => setQuestionWidth(Number(event.target.value))} aria-label="Question panel width" /></label><button className="text-button" onClick={() => setShowQuestion(false)}>Hide</button></div>
-          <Questions room={room} host={host && !practice} present={question => questionAction('question', question)}
-            insert={question => questionAction('insertQuestion', question)} />
-        </aside>}
-      </div>
+          <div className="editor-footer" id="coedit-help">
+            <span>{host && !practice ? (room.coedit ? 'You and the candidate can both type.' : 'Observe mode: turn on Co-edit to type with the candidate.') : 'Editing enabled'}</span>
+            <span>Plain text</span>
+          </div>
+        </section>} />
     </main>}
   </>
 }

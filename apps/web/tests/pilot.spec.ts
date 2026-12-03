@@ -25,22 +25,23 @@ test('secure hosting preserves guest admission and lets a participant save to th
         data: credentials,
       })
       expect(closedSignup.status()).toBe(403)
-      await hostPage.getByRole('button', { name: 'Create an account' }).click()
-      await hostPage.getByLabel('Username').fill(credentials.username)
-      await hostPage.getByLabel('Password').fill(credentials.password)
-      await hostPage.getByLabel('Pilot signup code').fill(signupCode)
-      await hostPage.getByRole('button', { name: 'Create account', exact: true }).click()
+      await hostPage.getByRole('button', { name: 'Sign up' }).click()
+      const dialog = hostPage.getByRole('dialog')
+      await dialog.getByLabel('Username').fill(credentials.username)
+      await dialog.getByLabel('Password').fill(credentials.password)
+      await dialog.getByLabel('Pilot signup code').fill(signupCode)
+      await dialog.getByRole('button', { name: 'Create account', exact: true }).click()
     } else {
       await expect(hostPage.getByLabel('Username')).toHaveCount(0)
     }
-    await hostPage.getByRole('button', { name: 'Create practice room' }).click()
-    await expect(hostPage.getByRole('button', { name: 'Copy invite link' })).toBeVisible()
+    await hostPage.getByRole('button', { name: 'Create interview room' }).click()
+    await expect(hostPage.getByRole('button', { name: 'Invite' })).toBeVisible()
     const roomUrl = new URL(hostPage.url())
     const roomApi = `${base}/api/pairprep${roomUrl.pathname}`
     const roomId = roomUrl.pathname.split('/').pop()!
     const ticket = await hostPage.evaluate(id => JSON.parse(sessionStorage.getItem(`pairprep-access:${id}`)!).ticket, roomId)
-    expect((await host.request.get(`${roomApi}/runs?ticket=${ticket}`)).status()).toBe(403)
-    const issued = await host.request.get(`${roomApi}/runs`, {
+    expect((await host.request.get(`${roomApi}/access?ticket=${ticket}`)).status()).toBe(403)
+    const issued = await host.request.get(`${roomApi}/access`, {
       headers: { 'X-PairPrep-Room-Ticket': ticket },
     })
     expect(issued.ok()).toBeTruthy()
@@ -48,9 +49,8 @@ test('secure hosting preserves guest admission and lets a participant save to th
 
     await hostPage.getByRole('button', { name: 'Choose a question' }).click()
     await hostPage.getByRole('button', { name: /^Two Sum/ }).click()
-    await hostPage.getByLabel('Statement, examples, or constraints').fill('First unpublished interview prompt.')
-    await hostPage.getByRole('button', { name: 'Present question' }).click()
-    await expect(hostPage.getByText('First unpublished interview prompt.')).toBeVisible()
+    await hostPage.getByRole('button', { name: 'Present to candidate' }).click()
+    await expect(hostPage.getByText('Return the indices of the two different elements', { exact: false })).toBeVisible()
 
     const received: unknown[] = []
     guestPage.on('websocket', socket => {
@@ -69,10 +69,8 @@ test('secure hosting preserves guest admission and lets a participant save to th
     const waitingFrameCount = received.length
 
     await hostPage.getByRole('button', { name: 'Change question' }).click()
-    await hostPage.getByLabel('Problem sheet').selectOption('NeetCode 150')
     await hostPage.getByRole('button', { name: /^Binary Search/ }).click()
-    await hostPage.getByLabel('Statement, examples, or constraints').fill('The final interview prompt.')
-    await hostPage.getByRole('button', { name: 'Present question' }).click()
+    await hostPage.getByRole('button', { name: 'Present to candidate' }).click()
     await expect.poll(() => received.length).toBeGreaterThan(waitingFrameCount)
     for (const frame of received) expect(frame).toEqual({ type: 'waiting', ended: false })
     await expect(guestPage.locator('.monaco-editor')).toHaveCount(0)
@@ -90,12 +88,10 @@ test('secure hosting preserves guest admission and lets a participant save to th
     expect(reuseRejected).toBe(true)
 
     await hostPage.getByRole('button', { name: 'Admit Pilot candidate' }).click()
-    await expect(guestPage.getByText('The final interview prompt.', { exact: true })).toBeVisible()
-    await expect(guestPage.getByRole('link', { name: 'Open original problem' })).toHaveAttribute('href', /binary-search/)
+    await expect(guestPage.getByText('Your solution must run in O(log n) time.', { exact: true })).toBeVisible()
     const draft = guestPage.locator('.monaco-editor .view-lines')
-    await expect(draft).toContainText('def solve')
     await expect(guestPage.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible()
-    await draft.locator('.view-line').first().click({ position: { x: 40, y: 8 } })
+    await draft.click({ position: { x: 40, y: 8 } })
     await guestPage.keyboard.insertText('secureSync')
     await expect(hostPage.locator('.monaco-editor .view-lines')).toContainText('secureSync')
     await guestPage.reload()
@@ -114,8 +110,8 @@ test('secure hosting preserves guest admission and lets a participant save to th
       await expect(hostPage.getByLabel('Pilot signup code')).toHaveCount(0)
       await hostPage.getByRole('button', { name: 'Create account', exact: true }).click()
       await expect(hostPage.getByText('Saved to your session history.')).toBeVisible()
-      await hostPage.getByRole('link', { name: 'PairPrep' }).click()
-      await expect(hostPage.getByRole('link', { name: /Binary Search/ })).toBeVisible()
+      await hostPage.getByRole('link', { name: 'PairPrep home' }).click()
+      await expect(hostPage.getByRole('navigation', { name: 'Session history' }).getByRole('link', { name: /Binary Search/ })).toBeVisible()
     }
     const session = (await host.cookies()).find(cookie => cookie.name === 'pairprep_session')
     expect(session).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Strict' })

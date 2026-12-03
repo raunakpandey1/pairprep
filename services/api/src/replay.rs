@@ -26,7 +26,7 @@ fn report_access(data: &Interview, ticket: &str, grace: i64) -> Result<bool, Api
         return Err(bad("Replay is available after the session ends."));
     }
     if data.purged || data.expired(grace) || data.guest_expired(role, grace) {
-        return Err(ApiError(
+        return Err(ApiError::new(
             StatusCode::GONE,
             "The replay expired with the guest report.",
         ));
@@ -36,12 +36,9 @@ fn report_access(data: &Interview, ticket: &str, grace: i64) -> Result<bool, Api
 
 async fn bounds(db: &PgPool, data: &Interview) -> Result<(i64, i64), ApiError> {
     let (first, last): (Option<i64>, Option<i64>) = sqlx::query_as(
-        "SELECT min(at_ms), max(at_ms) FROM (
-            SELECT (extract(epoch FROM received_at) * 1000)::bigint AS at_ms
-                FROM doc_updates WHERE room_id=$1
-            UNION ALL
-            SELECT created_at AS at_ms FROM code_runs WHERE room_id=$1
-        ) AS events",
+        "SELECT (extract(epoch FROM min(received_at)) * 1000)::bigint,
+                (extract(epoch FROM max(received_at)) * 1000)::bigint
+         FROM doc_updates WHERE room_id=$1",
     )
     .bind(&data.id)
     .fetch_one(db)
@@ -196,8 +193,8 @@ pub async fn retry(
     let mut txn = app.db.begin().await?;
     let retry: Interview = sqlx::query_as(
         "INSERT INTO interviews (id, host_id, host_ticket, retry_of, coedit, admitted,
-            language, question_title, question_body, question_url)
-         SELECT $1,$2,$3,id,true,true,language,question_title,question_body,question_url
+            language, question_title, question_body, question_url, problem_id)
+         SELECT $1,$2,$3,id,true,true,'plain',question_title,question_body,question_url,problem_id
          FROM interviews WHERE id=$4 RETURNING *",
     )
     .bind(&id)
@@ -211,7 +208,7 @@ pub async fn retry(
     drop(state);
     let doc = load_doc(&app.db, &id).await.map_err(|error| {
         eprintln!("Retry load failed: {error:#}");
-        ApiError(
+        ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not open the practice attempt.",
         )

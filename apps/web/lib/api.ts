@@ -1,9 +1,11 @@
+// New rooms use one plain-text editor. The other draft names remain so
+// interviews recorded before that change still open in reports and replays.
 export type Language = 'plain' | 'cpp' | 'java' | 'python'
-export const languages: Record<Language, { label: string; file: string; mode: string }> = {
-  plain: { label: 'Plain Text', file: 'notes.txt', mode: 'plaintext' },
-  cpp: { label: 'C++', file: 'main.cpp', mode: 'cpp' },
-  java: { label: 'Java', file: 'Main.java', mode: 'java' },
-  python: { label: 'Python', file: 'main.py', mode: 'python' },
+export const languages: Record<Language, { label: string }> = {
+  plain: { label: 'Plain text' },
+  cpp: { label: 'C++' },
+  java: { label: 'Java' },
+  python: { label: 'Python' },
 }
 
 export type RoomState = {
@@ -16,44 +18,36 @@ export type RoomState = {
   questionTitle: string
   questionBody: string
   questionUrl: string
+  problemId: string
+  joinCode: string | null
   startedAt: number | null
   endedAt: number | null
 }
 export type Access = { ticket: string; role: 'interviewer' | 'candidate'; endedAt?: number | null }
-export type Account = { username: string }
+export type Account = { username: string; createdAt: number }
 export type Summary = {
   id: string
   questionTitle: string
+  problemId: string
+  startedAt: number | null
   endedAt: number | null
   retryOf: string | null
   role: Access['role']
 }
-export type CodeRun = {
-  id: string
-  participantRole: string
-  language: Exclude<Language, 'plain'>
-  runtime: string
-  sourceSha256: string
-  source: string
-  stdin: string
-  stdout: string
-  stderr: string
-  status: string
-  exitCode: number | null
-  durationMs: number | null
-  createdAt: number
-}
-export type RunHistory = { enabled: boolean; runs: CodeRun[] }
 export type Report = {
   room: RoomState
   drafts: Partial<Record<Language, string>>
   feedback: string
-  runs: CodeRun[]
   expired: boolean
   expiresAt: number | null
   canClaim: boolean
   canRetry: boolean
 }
+export type Profile = {
+  account: Account
+  stats: { asInterviewer: number; asCandidate: number; practiceAttempts: number }
+}
+export type Device = { id: string; device: string; createdAt: number; lastSeenAt: number; current: boolean }
 
 type ApiOptions = { waitForBackend?: boolean; signal?: AbortSignal }
 
@@ -90,9 +84,15 @@ export async function api<T>(path: string, input?: unknown, options: ApiOptions 
   }
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}))
-    throw new Error(problem.error ?? 'PairPrep could not reach the server.')
+    throw new ApiError(response.status, problem.error ?? 'PairPrep could not reach the server.')
   }
   return response.status === 204 ? undefined as T : response.json()
+}
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
 }
 
 function backendUnavailable(response: Response) {
