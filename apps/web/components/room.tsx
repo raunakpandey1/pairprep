@@ -33,17 +33,17 @@ export default function RoomPage({ id }: { id: string }) {
   const practice = Boolean(room?.retryOf)
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     const existing = previousAccess(id)
     const query = existing ? `?ticket=${encodeURIComponent(existing.ticket)}` : ''
-    api<Access>(`${path}/access${query}`).then(value => {
-      if (active) { remember(id, value); setAccess(value) }
+    api<Access>(`${path}/access${query}`, undefined, { waitForBackend: true, signal: controller.signal }).then(value => {
+      if (!controller.signal.aborted) { remember(id, value); setAccess(value) }
     }).catch(cause => {
-      if (!active) return
+      if (controller.signal.aborted) return
       if (existing) setUnavailable(cause.message)
       else setAccess(null)
     })
-    return () => { active = false }
+    return () => controller.abort()
   }, [id, path])
 
   useEffect(() => {
