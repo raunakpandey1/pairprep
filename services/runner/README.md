@@ -16,7 +16,7 @@ Generate a token once with `openssl rand -hex 32`. Set `PAIRPREP_RUNNER_TOKEN` t
 python3 -B services/runner/server.py --runtime runc --allow-local-docker
 ```
 
-Set `PAIRPREP_RUNNER_URL=http://127.0.0.1:3002` in the API terminal and start the API and frontend as described in the [implementation plan](../../docs/IMPLEMENTATION_PLAN.md). The tests below require the worker and the same token.
+Set `PAIRPREP_RUNNER_URL=http://127.0.0.1:3002` in the API terminal and start the API and frontend as described in the [local setup](../../README.md#run-locally). The tests below require the worker and the same token.
 
 ```sh
 python3 -B services/runner/smoke_test.py
