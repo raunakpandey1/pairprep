@@ -21,7 +21,9 @@ Phase 5 replays each language independently using saved document updates. Run ma
 
 ## Remote pilot preparation
 
-Prepared the Render Blueprint and Vercel frontend configuration. The browser test checks the actual messages sent to waiting guests, both when they join and when the host changes the question. It also checks the same flow across separate HTTPS frontend and WebSocket origins. The hosted deployment and a real-user remote interview are still pending.
+Prepared the Render Blueprint and Vercel frontend configuration. The browser test checks the actual messages sent to waiting guests, both when they join and when the host changes the question. It also checks the same flow across separate HTTPS frontend and WebSocket origins.
+
+On December 2, 2026, configured Git-based releases from `main`. Vercel builds the Next.js project under `apps/web`, and Render builds changes under `services/api`. Verified both configuration files locally and confirmed the release configuration reached GitHub. The first end-to-end hosted deployment and a real-user remote interview still need verification.
 
 ## Phase 3 pilot checklist
 
