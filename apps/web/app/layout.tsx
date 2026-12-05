@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { headers } from 'next/headers'
+import SiteAnalytics from '@/components/analytics'
 import { AccountProvider } from '@/lib/account'
 import { ThemeProvider, themeScript } from '@/lib/theme'
 import './styles.css'
@@ -19,6 +20,7 @@ export default async function Layout({ children }: { children: React.ReactNode }
     </head>
     <body>
       <ThemeProvider><AccountProvider>{children}</AccountProvider></ThemeProvider>
+      <SiteAnalytics />
     </body>
   </html>
 }
